@@ -5,7 +5,7 @@ import {
 import { Vault, eraseAll } from './vault.js';
 
 // アプリの版。更新のたびに sw.js の CACHE と一緒に上げます
-const APP_VERSION = '34';
+const APP_VERSION = '35';
 
 // ---------- ユーティリティ ----------
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -237,7 +237,7 @@ const isHand = (o) => o.delivery === 'hand';
 function shipStatus(o) {
   if (o.shipDate && o.shipDate <= today()) return { key: 'shipped', label: isHand(o) ? 'お渡し済み' : '発送済み' };
   if (o.packedDate) return { key: 'packed', label: isHand(o) ? 'お渡し待ち' : '発送待ち' };
-  if (o.notifiedDate) return { key: 'unpacked', label: '未梱包' };
+  if (o.notifiedDate || isDonation(o)) return { key: 'unpacked', label: '未梱包' }; // 寄付は総額連絡なしで梱包へ
   return { key: 'new', label: '総額未連絡' };
 }
 
@@ -248,7 +248,10 @@ function nextStep(o) {
   if (!o.packedDate) return { action: 'pack', label: '📦 梱包済みにする' };
   return { action: 'ship', label: isHand(o) ? '🤝 お渡し済みにする' : '🚚 発送済みにする' };
 }
-const payStatus = (o) => (o.paidDate ? { key: 'paid', label: '入金済み' } : { key: 'unpaid', label: '入金待ち' });
+// 寄付：お米代なし・入金や領収書なし（送料はこちら負担として記録）
+const isDonation = (o) => o.kind === 'donation';
+const payStatus = (o) => (isDonation(o) ? { key: 'donation', label: '🎁 寄付' }
+  : o.paidDate ? { key: 'paid', label: '入金済み' } : { key: 'unpaid', label: '入金待ち' });
 
 // ---------- 画面切り替え ----------
 function go(name, params = {}) {
@@ -405,12 +408,12 @@ document.addEventListener('visibilitychange', () => {
 // ---------- 受注一覧 ----------
 const FILTERS = [
   ['all', 'すべて'], ['new', '総額未連絡'], ['unpacked', '未梱包'], ['packed', '発送・お渡し待ち'], ['shipped', '発送・お渡し済み'],
-  ['unpaid', '入金待ち'], ['paid', '入金済み'], ['noreceipt', '領収書まだ（入金済み）'],
+  ['unpaid', '入金待ち'], ['paid', '入金済み'], ['noreceipt', '領収書まだ（入金済み）'], ['donation', '寄付'],
 ];
 
 function matchesFilter(o) {
   if (listFilter === 'all') return true;
-  if (listFilter === 'unpaid' || listFilter === 'paid') return payStatus(o).key === listFilter;
+  if (['unpaid', 'paid', 'donation'].includes(listFilter)) return payStatus(o).key === listFilter;
   if (listFilter === 'noreceipt') return !!o.paidDate && !receiptIssued(o);
   return shipStatus(o).key === listFilter;
 }
@@ -418,7 +421,7 @@ function matchesFilter(o) {
 function renderOrders() {
   const counts = Object.fromEntries(FILTERS.map(([k]) => [k, 0]));
   for (const o of data.orders) { counts.all++; counts[shipStatus(o).key]++; counts[payStatus(o).key]++; if (o.paidDate && !receiptIssued(o)) counts.noreceipt++; }
-  const unpaidAmount = data.orders.filter((o) => !o.paidDate).reduce((a, o) => a + orderTotal(o), 0);
+  const unpaidAmount = data.orders.filter((o) => !o.paidDate && !isDonation(o)).reduce((a, o) => a + orderTotal(o), 0);
   return `
     <section class="summary">
       <div><span class="label">入金待ち</span><strong>${counts.unpaid}件</strong><span class="sub">${yen(unpaidAmount)}</span></div>
@@ -482,7 +485,13 @@ function renderReportBody() {
   const byPay = new Map();
   for (const o of paid) { const k = payLabel(o); const v = byPay.get(k) || { n: 0, amount: 0 }; v.n++; v.amount += orderTotal(o); byPay.set(k, v); }
   const kg = RICE_TYPES.map((t) => ({ name: t.name, kg: sum((o) => BAG_SIZES.reduce((a, sz) => a + sz * num(o.items?.[t.id]?.[sz]), 0)) }));
-  const unpaid = data.orders.filter((o) => !o.paidDate);
+  const unpaid = data.orders.filter((o) => !o.paidDate && !isDonation(o));
+  // 寄付：発送日（なければ受注日）が期間内のもの
+  const donations = data.orders.filter((o) => isDonation(o) && (o.shipDate || o.orderDate) >= from && (o.shipDate || o.orderDate) <= to)
+    .sort((a, b) => (b.shipDate || b.orderDate).localeCompare(a.shipDate || a.orderDate));
+  const dKg = RICE_TYPES.map((t) => ({ name: t.name, kg: donations.reduce((a, o) => a + BAG_SIZES.reduce((x, sz) => x + sz * num(o.items?.[t.id]?.[sz]), 0), 0) }));
+  const dShip = donations.reduce((a, o) => a + num(o.shippingFee), 0);
+  const dValue = donations.reduce((a, o) => a + riceAmount(o.items, o.prices || data.settings.prices), 0);
   const allPaid = data.orders.filter((o) => o.paidDate);
   const before = allPaid.filter((o) => o.paidDate < from).length, after = allPaid.filter((o) => o.paidDate > to).length;
   const notes = [
@@ -512,7 +521,25 @@ function renderReportBody() {
           <span class="rl-name">${esc(c.name)} 様<small>${esc(payLabel(o))}</small></span>
           <span class="rl-amount">${yenJ(orderTotal(o))}</span></button>`;
       }).join('')}
-    </div>` : ''}`;
+    </div>` : ''}
+
+    ${donations.length ? `
+    <h2 class="section-title">寄付（期間内）</h2>
+    <section class="panel">
+      <div class="report-total"><span>寄付</span><strong class="donation-total">${donations.length}件</strong></div>
+      ${dKg.map((k) => `<div class="tl"><span>${k.name}</span><span>${k.kg.toLocaleString('ja-JP')}kg</span></div>`).join('')}
+      <div class="tl"><span>負担した送料</span><span>${yenJ(dShip)}</span></div>
+      <p class="hint">参考：販売価格に換算すると ${yenJ(dValue)} 分です。発送日・お渡し日（まだのものは受付日）で期間に入るか決めています。</p>
+      <div class="report-list">
+        ${donations.map((o) => {
+          const c = customerById(o.customerId) || { name: '（削除された寄付先）' };
+          return `<button class="rl-row" data-action="open-order" data-id="${o.id}">
+            <span class="rl-date">${fmtDate(o.shipDate || o.orderDate)}</span>
+            <span class="rl-name">${esc(c.name)} 様<small>${esc(itemsSummary(o.items))}・${isHand(o) ? '手渡し' : '配送'}</small></span>
+            <span class="rl-amount">${num(o.shippingFee) ? `送料${yenJ(o.shippingFee)}` : ''}</span></button>`;
+        }).join('')}
+      </div>
+    </section>` : ''}`;
 }
 
 // その受注で使う箱（佐川のサイズ → 5/10/20/30kg の箱）。送料の計算と同じ詰め方。手渡しは箱なしで null
@@ -648,7 +675,7 @@ function orderCard(o) {
   return `
     <div class="card order-card">
     <button class="card-main" data-action="open-order" data-id="${o.id}">
-      <div class="row1"><span class="name">${esc(c.name)} 様</span><span class="amount">${yen(orderTotal(o))}${o.shippingPending ? '<small>＋送料</small>' : ''}</span></div>
+      <div class="row1"><span class="name">${esc(c.name)} 様</span><span class="amount">${isDonation(o) ? `🎁 寄付${num(o.shippingFee) ? `<small>送料${yen(o.shippingFee)}負担</small>` : ''}` : `${yen(orderTotal(o))}${o.shippingPending ? '<small>＋送料</small>' : ''}`}</span></div>
       <div class="row2">${[c.prefecture, `受注 ${fmtDate(o.orderDate)}`, shipNote].filter(Boolean).map(esc).join('　')}</div>
       <div class="row3">${esc(itemsSummary(o.items))}</div>
       ${isPackLater(o) ? `<div class="row-later">⏳ 発送予定が先のため、${esc(fmtDate(packFrom(o)))}から梱包の数に入ります</div>` : ''}
@@ -668,7 +695,7 @@ function newDraft(id) {
   }
   return {
     id: null, orderDate: today(), notifiedDate: '', packedDate: '', shipDate: '', paidDate: '',
-    items: emptyItems(), prices: { ...data.settings.prices }, delivery: 'ship', payment: data.settings.defaultPayment || 'paypay', shippingAuto: true, combine: true, shippingFee: 0, note: '',
+    items: emptyItems(), prices: { ...data.settings.prices }, kind: 'sale', delivery: 'ship', payment: data.settings.defaultPayment || 'paypay', shippingAuto: true, combine: true, shippingFee: 0, note: '',
     custMode: data.customers.length ? '' : '__new',
     cust: { name: '', prefecture: '', postal: '', address: '', phone: '' },
   };
@@ -791,20 +818,29 @@ function renderOrderForm() {
   const d = view.draft;
   const sorted = [...data.customers].sort((a, b) => a.name.localeCompare(b.name, 'ja'));
   const showFields = d.custMode !== '';
-  const unpriced = BAG_SIZES.filter((s) => !num(d.prices[s]));
+  const unpriced = isDonation(d) ? [] : BAG_SIZES.filter((s) => !num(d.prices[s]));
+  const who = isDonation(d) ? '寄付先' : '発注者';
   return `
+    <section class="panel">
+      <h2>種類</h2>
+      <div class="segmented" role="radiogroup">
+        <label><input type="radio" name="kind" data-input="kind" value="sale" ${!isDonation(d) ? 'checked' : ''}><span>🌾 販売</span></label>
+        <label><input type="radio" name="kind" data-input="kind" value="donation" ${isDonation(d) ? 'checked' : ''}><span>🎁 寄付</span></label>
+      </div>
+      ${isDonation(d) ? '<p class="hint">寄付はお米代なしで記録します。総額連絡・入金・領収書はありません。送る場合の送料は「こちら負担」として記録します。</p>' : ''}
+    </section>
     ${unpriced.length ? `<section class="panel notice"><p class="warn">お米の価格（${unpriced.map((s) => s + 'kg').join('・')}）が未設定です。</p><button class="btn small" data-action="tab" data-tab="settings">設定で価格を入力</button></section>` : ''}
     <section class="panel">
-      <h2>発注者</h2>
+      <h2>${who}</h2>
       ${data.customers.length ? `
-        <label>発注者名
+        <label>${who}名
           <select data-input="custMode">
             <option value="" ${d.custMode === '' ? 'selected' : ''}>選択してください</option>
             ${sorted.map((c) => `<option value="${c.id}" ${d.custMode === c.id ? 'selected' : ''}>${esc(c.name)}（${esc(c.prefecture || '県未設定')}）</option>`).join('')}
-            <option value="__new" ${d.custMode === '__new' ? 'selected' : ''}>＋ 新しい発注者を入力</option>
+            <option value="__new" ${d.custMode === '__new' ? 'selected' : ''}>＋ 新しい${who}を入力</option>
           </select>
         </label>` : ''}
-      ${d.custMode === '__new' ? `<label>発注者名（新規）<input data-cust="name" value="${esc(d.cust.name)}" placeholder="例：山田 太郎" autocomplete="off"></label>` : ''}
+      ${d.custMode === '__new' ? `<label>${who}名（新規）<input data-cust="name" value="${esc(d.cust.name)}" placeholder="例：山田 太郎" autocomplete="off"></label>` : ''}
       ${showFields ? `
         ${postalField('data-cust="postal"', d.cust.postal)}
         <label>都道府県<select data-cust="prefecture">${prefOptions(d.cust.prefecture)}</select></label>
@@ -821,7 +857,7 @@ function renderOrderForm() {
         <label><input type="radio" name="delivery" data-input="delivery" value="ship" ${!isHand(d) ? 'checked' : ''}><span>🚚 配送（佐川急便）</span></label>
         <label><input type="radio" name="delivery" data-input="delivery" value="hand" ${isHand(d) ? 'checked' : ''}><span>🤝 手渡し</span></label>
       </div>
-      ${isHand(d) ? '<p class="hint">手渡しは送料なし・住所の入力は不要です。代金は現金の想定で、総額連絡に支払い先は載せません。</p>' : `
+      ${isDonation(d) ? (isHand(d) ? '<p class="hint">手渡しは送料なし・住所の入力は不要です。</p>' : '') : isHand(d) ? '<p class="hint">手渡しは送料なし・住所の入力は不要です。代金は現金の想定で、総額連絡に支払い先は載せません。</p>' : `
       <h2 class="sub-h">お支払い方法</h2>
       <div class="segmented three" role="radiogroup">
         ${PAYMENTS.map(([v, l]) => `<label><input type="radio" name="payment" data-input="payment" value="${v}" ${paymentOf(d) === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}
@@ -830,7 +866,7 @@ function renderOrderForm() {
     </section>
 
     <section class="panel">
-      <h2>ご注文内容</h2>
+      <h2>${isDonation(d) ? '寄付するお米' : 'ご注文内容'}</h2>
       <table class="items">
         <thead><tr><th></th>${RICE_TYPES.map((t) => `<th>${t.name}</th>`).join('')}</tr></thead>
         <tbody>
@@ -849,7 +885,7 @@ function renderOrderForm() {
     </section>
 
     <section class="panel">
-      <h2>料金</h2>
+      <h2>${isDonation(d) ? '送料（こちら負担）' : '料金'}</h2>
       <div id="totals"></div>
       ${isHand(d) ? '' : `
       <label class="check"><input type="checkbox" data-input="shippingAuto" ${d.shippingAuto ? 'checked' : ''}> 送料を自動計算（佐川急便・熊本発）</label>
@@ -860,12 +896,12 @@ function renderOrderForm() {
     <section class="panel">
       <h2>日付・ステータス</h2>
       <div class="status-line" id="status-line"></div>
-      ${dateField('orderDate', '受注日')}
+      ${dateField('orderDate', isDonation(d) ? '受付日' : '受注日')}
       <div id="step-actions"></div>
-      ${dateField('notifiedDate', '総額連絡日', '先方に総額をお知らせした日 → 未梱包')}
+      ${isDonation(d) ? '' : dateField('notifiedDate', '総額連絡日', '先方に総額をお知らせした日 → 未梱包')}
       ${dateField('packedDate', '梱包日', `梱包が終わった日 → ${isHand(d) ? 'お渡し待ち' : '発送待ち'}`)}
       ${isHand(d) ? dateField('shipDate', 'お渡し日', `お渡し日を過ぎると → お渡し済み（${PACK_AHEAD_DAYS}日以上先の予定日なら、梱包の数にはまだ入りません）`) : dateField('shipDate', '発送日', `発送日を過ぎると → 発送済み（${PACK_AHEAD_DAYS}日以上先の予定日なら、梱包の数にはまだ入りません）`)}
-      ${dateField('paidDate', '入金確認日', '入力すると → 入金済み（それまでは入金待ち）')}
+      ${isDonation(d) ? '' : dateField('paidDate', '入金確認日', '入力すると → 入金済み（それまでは入金待ち）')}
     </section>
 
     <section class="panel">
@@ -875,8 +911,8 @@ function renderOrderForm() {
 
     <div class="actions">
       <button class="btn primary block" data-action="save-order">保存する</button>
-      <button class="btn block" data-action="notify">💬 総額を連絡する（メッセージ作成）</button>
-      ${d.id ? `<button class="btn block" data-action="receipt">${receiptIssued(d) ? `🧾 領収書を再発行（${esc(receiptLabel(d))}）` : '🧾 領収書を発行'}</button>` : ''}
+      ${isDonation(d) ? '' : '<button class="btn block" data-action="notify">💬 総額を連絡する（メッセージ作成）</button>'}
+      ${d.id && !isDonation(d) ? `<button class="btn block" data-action="receipt">${receiptIssued(d) ? `🧾 領収書を再発行（${esc(receiptLabel(d))}）` : '🧾 領収書を発行'}</button>` : ''}
       ${d.id ? `<button class="btn danger block" data-action="delete-order">この受注を削除</button>` : ''}
     </div>`;
 }
@@ -897,7 +933,7 @@ function dateField(key, label, hint = '') {
 
 function computeDraft() {
   const d = view.draft;
-  d.riceAmount = riceAmount(d.items, d.prices);
+  d.riceAmount = isDonation(d) ? 0 : riceAmount(d.items, d.prices);
   if (isHand(d)) { d.shippingFee = 0; d.shippingPending = false; return null; }
   const detail = shippingDetail(d.items, d.cust.prefecture, d.combine !== false);
   if (d.shippingAuto) d.shippingFee = detail && !detail.error ? detail.total : 0;
@@ -911,7 +947,13 @@ function updateTotals() {
   const el = $('#totals');
   if (el) {
     const lines = itemLines(d.items, d.prices);
-    el.innerHTML = `
+    if (isDonation(d)) {
+      el.innerHTML = `
+      ${lines.length ? lines.map((l) => `<div class="tl"><span>${l.type} ${l.size}kg × ${l.count}袋</span><span class="muted">寄付</span></div>`).join('') : '<div class="tl muted"><span>袋数を選んでください</span></div>'}
+      ${!isHand(d) && d.shippingAuto ? shippingLinesHtml(detail, d.cust.prefecture) : ''}
+      <div class="tl grand"><span>こちらの負担（送料）</span><span>${isHand(d) ? 'なし（手渡し）' : d.shippingPending ? '未定' : yenJ(d.shippingFee)}</span></div>
+      ${lines.length ? `<p class="hint">参考：販売価格に換算すると ${yenJ(riceAmount(d.items, d.prices))} 分です。</p>` : ''}`;
+    } else el.innerHTML = `
       ${lines.length ? lines.map((l) => `<div class="tl"><span>${l.type} ${l.size}kg × ${l.count}袋</span><span>${yenJ(l.amount)}</span></div>`).join('') : '<div class="tl muted"><span>袋数を選んでください</span></div>'}
       <div class="tl sum"><span>お米代金</span><span>${yenJ(d.riceAmount)}</span></div>
       ${!isHand(d) && d.shippingAuto ? shippingLinesHtml(detail, d.cust.prefecture) : ''}
@@ -956,11 +998,12 @@ function shippingLinesHtml(detail, pref) {
 
 function validateDraft() {
   const d = view.draft;
-  if (d.custMode === '') return '発注者を選んでください';
-  if (d.custMode === '__new' && !d.cust.name.trim()) return '発注者名を入力してください';
+  const who = isDonation(d) ? '寄付先' : '発注者';
+  if (d.custMode === '') return `${who}を選んでください`;
+  if (d.custMode === '__new' && !d.cust.name.trim()) return `${who}名を入力してください`;
   if (!totalBags(d.items)) return '袋数を1つ以上入力してください';
   if (!d.orderDate) return '受注日を入力してください';
-  const noPrice = BAG_SIZES.find((s) => !num(d.prices[s]) && RICE_TYPES.some((t) => num(d.items[t.id][s])));
+  const noPrice = !isDonation(d) && BAG_SIZES.find((s) => !num(d.prices[s]) && RICE_TYPES.some((t) => num(d.items[t.id][s])));
   if (noPrice) return `${noPrice}kgの価格が未設定です。設定で入力してください`;
   computeDraft();
   if (!isHand(d) && d.shipDate && !addressReady(d.cust)) return '発送日を入れるには、都道府県とご住所を入力してください';
@@ -1005,7 +1048,7 @@ function syncDraftFromScreen() {
 }
 
 // 保存していない変更があるか（受注画面）
-const draftKey = (d) => JSON.stringify([d.custMode, d.cust, d.items, d.orderDate, d.notifiedDate, d.packedDate || '', d.shipDate, d.paidDate,
+const draftKey = (d) => JSON.stringify([d.kind || 'sale', d.custMode, d.cust, d.items, d.orderDate, d.notifiedDate, d.packedDate || '', d.shipDate, d.paidDate,
   d.delivery, d.payment, d.shippingAuto, d.combine, d.shippingAuto ? 0 : d.shippingFee, d.note]);
 function isDraftDirty() {
   if (view.name !== 'order' || !view.draft) return false;
@@ -2005,6 +2048,7 @@ app.addEventListener('change', async (e) => {
     return render();
   }
   if (el.dataset.input === 'reportTo') { view.to = el.value || today(); return updateReport(); }
+  if (el.dataset.input === 'kind') { d.kind = el.value; if (isDonation(d)) { d.notifiedDate = ''; d.paidDate = ''; } return render(); }
   if (el.dataset.input === 'delivery') { d.delivery = el.value; return render(); }
   if (el.dataset.input === 'payment') { d.payment = el.value; return render(); }
   if (el.dataset.input === 'shippingAuto') { d.shippingAuto = el.checked; return render(); }
