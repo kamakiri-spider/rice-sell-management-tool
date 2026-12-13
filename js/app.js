@@ -5,7 +5,7 @@ import {
 import { Vault, eraseAll } from './vault.js';
 
 // アプリの版。更新のたびに sw.js の CACHE と一緒に上げます
-const APP_VERSION = '36';
+const APP_VERSION = '37';
 
 // ---------- ユーティリティ ----------
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -558,7 +558,9 @@ function boxesOf(o) {
 const boxesText = (list) => list.map((b) => `${b.kg}kg箱×${b.count}`).join('・');
 
 // その受注で使う袋（精米・玄米の合計。手渡しでも使う）
-const bagsOf = (o) => BAG_SIZES.map((kg) => ({ kg, count: bagsBySize(o.items)[kg] })).filter((b) => b.count);
+// 30kgはもともと袋に入っているので、袋の管理は 5kg と 10kg だけ
+const BAG_STOCK_SIZES = [5, 10];
+const bagsOf = (o) => BAG_STOCK_SIZES.map((kg) => ({ kg, count: bagsBySize(o.items)[kg] })).filter((b) => b.count);
 const bagsText = (list) => list.map((b) => `${b.kg}kg袋×${b.count}`).join('・');
 
 // 梱包済みになったら、その受注で使う箱と袋を手元の数から減らす（実際に減らせた数を記録）
@@ -647,7 +649,7 @@ function renderPreparingRice(unnotifiedCount) {
           <span class="rs-kg">${r.kg.toLocaleString('ja-JP')}kg</span>
           <span class="rs-detail">${r.detail || '—'}</span>
         </div>`).join('')}
-      ${stockRows('袋', '枚', BAG_SIZES.map((kg) => ({ kg, count: orders.reduce((t, o) => t + bagsBySize(o.items)[kg], 0) })).filter((x) => x.count), data.settings.bagStock, BAG_SIZES, bagsText)}
+      ${stockRows('袋', '枚', BAG_STOCK_SIZES.map((kg) => ({ kg, count: orders.reduce((t, o) => t + bagsBySize(o.items)[kg], 0) })).filter((x) => x.count), data.settings.bagStock, BAG_STOCK_SIZES, bagsText)}
       ${stockRows('箱', '個', boxes, data.settings.boxStock, [5, 10, 20, 30], boxesText)}
       ${handN ? `<div class="rs-note">手渡しの${handN}件は箱なしで数えています</div>` : ''}
       ${laterNote}
@@ -1513,8 +1515,8 @@ function renderSettings() {
 
     <section class="panel">
       <h2>手元にある袋</h2>
-      <p class="hint">精米・玄米共通で数えます。買ってきたら数を足してください。梱包済みにすると、使った分が自動で減ります。</p>
-      ${BAG_SIZES.map((kg) => `
+      <p class="hint">精米・玄米共通で数えます。買ってきたら数を足してください。梱包済みにすると、使った分が自動で減ります。30kgはもともと袋に入っているので数えません。</p>
+      ${BAG_STOCK_SIZES.map((kg) => `
         <div class="box-stock-row">
           <span>${kg}kg袋</span>
           <div class="stepper">
