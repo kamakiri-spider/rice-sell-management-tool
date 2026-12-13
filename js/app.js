@@ -5,7 +5,7 @@ import {
 import { Vault, eraseAll } from './vault.js';
 
 // アプリの版。更新のたびに sw.js の CACHE と一緒に上げます
-const APP_VERSION = '35';
+const APP_VERSION = '36';
 
 // ---------- ユーティリティ ----------
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -45,6 +45,8 @@ let listSearch = '';
 // 総額連絡メッセージのあいさつ文（設定で書き換え可。「元の文に戻す」でこれに戻る）
 // 領収書の明細表の下に入れるひと言（設定で書き換え可。「元の文に戻す」でこれに戻る）
 const DEFAULT_THANKS = '応援ありがとうございます！🙇‍♂️';
+// 精米が含まれる注文の総額連絡に入れる注記（設定で書き換え可。「元の文に戻す」でこれに戻る）
+const DEFAULT_POLISHED_NOTE = '※精米の重さ（5kg・10kg・30kg）は、玄米での重さです。精米すると、ぬかの分だけ実際の重さは少し軽くなります。';
 const DEFAULT_GREETING = 'このたびは私の米づくりを応援いただき、誠にありがとうございます。\nご注文内容と合計金額をお知らせいたします。';
 // 以前の標準文のままなら、新しい標準文に置き換える（自分で書き換えた文はそのまま）
 const OLD_DEFAULT_GREETINGS = ['このたびは私たちの米づくりを応援いただき、誠にありがとうございます。\nご注文内容と合計金額をお知らせいたします。'];
@@ -74,6 +76,7 @@ function defaultData() {
       boxStock: { 5: 0, 10: 0, 20: 0, 30: 0 }, // 手元にある箱の数（梱包済みにすると使った分を減らす）
       bagStock: { 5: 0, 10: 0, 30: 0 }, // 手元にある袋の数（精米・玄米共通。梱包済みにすると使った分を減らす）
       greeting: DEFAULT_GREETING,
+      polishedNote: DEFAULT_POLISHED_NOTE,
       prices: Object.fromEntries(BAG_SIZES.map((s) => [s, 0])), // 設定画面で入力
       rates: clone(DEFAULT_RATES),
       autoLockMin: 5,
@@ -1101,6 +1104,7 @@ function notifyText() {
     '',
     ...lines.map((l) => `・${l.type} ${l.size}kg × ${l.count}袋　${yenJ(l.amount)}`),
     ...(isHand(d) ? [] : [`・送料（佐川急便）　${yenJ(d.shippingFee)}`]),
+    ...(lines.some((l) => l.type === '精米') && (st.polishedNote || '').trim() ? [st.polishedNote.trim()] : []),
     '',
     `合計金額：${yenJ(d.riceAmount + num(d.shippingFee))}`,
     // 手渡しのときは支払い先を載せない
@@ -1498,6 +1502,13 @@ function renderSettings() {
       <textarea data-s="greeting" rows="3">${esc(st.greeting)}</textarea>
       <p class="hint">「〇〇 様」の次に入る文です。書き換えると記憶されます。</p>
       <button class="btn small" data-action="reset-greeting" ${st.greeting === DEFAULT_GREETING ? 'disabled' : ''}>元の文に戻す</button>
+    </section>
+
+    <section class="panel">
+      <h2>精米の重さの注記（総額連絡）</h2>
+      <textarea data-s="polishedNote" rows="3">${esc(st.polishedNote)}</textarea>
+      <p class="hint">精米が含まれる注文のときだけ、注文内容の下に入ります。空にすると入りません。</p>
+      <button class="btn small" data-action="reset-polished-note" ${st.polishedNote === DEFAULT_POLISHED_NOTE ? 'disabled' : ''}>元の文に戻す</button>
     </section>
 
     <section class="panel">
@@ -1940,6 +1951,10 @@ app.addEventListener('click', async (e) => {
       data.settings.receiptThanks = DEFAULT_THANKS;
       await persist(); render(); toast('ひと言を元に戻しました');
       return;
+    case 'reset-polished-note':
+      data.settings.polishedNote = DEFAULT_POLISHED_NOTE;
+      await persist(); render(); toast('精米の注記を元に戻しました');
+      return;
     case 'reset-greeting':
       data.settings.greeting = DEFAULT_GREETING;
       await persist(); render(); toast('あいさつ文を元に戻しました');
@@ -1990,6 +2005,7 @@ app.addEventListener('input', (e) => {
     scheduleSettingsSave();
     if (el.dataset.s === 'receiptThanks') { const btn = $('[data-action="reset-thanks"]'); if (btn) btn.disabled = el.value === DEFAULT_THANKS; }
     if (el.dataset.s === 'greeting') { const btn = $('[data-action="reset-greeting"]'); if (btn) btn.disabled = el.value === DEFAULT_GREETING; }
+    if (el.dataset.s === 'polishedNote') { const btn = $('[data-action="reset-polished-note"]'); if (btn) btn.disabled = el.value === DEFAULT_POLISHED_NOTE; }
     if (el.dataset.s === 'reportStart') { const h = $('#report-start-hint'); if (h) h.textContent = `いま：${fmtDateJ(reportStart())}〜（終了日は集計画面で選べます。初めは今日）`; }
     return;
   }
@@ -2063,6 +2079,7 @@ app.addEventListener('change', async (e) => {
     setPath(data.settings, el.dataset.s, 'num' in el.dataset ? num(el.value) : el.value);
     if (['receiptPhotoLayout', 'producerPhotoShape'].includes(el.dataset.s)) render();
     if (el.dataset.s === 'greeting') { const btn = $('[data-action="reset-greeting"]'); if (btn) btn.disabled = el.value === DEFAULT_GREETING; }
+    if (el.dataset.s === 'polishedNote') { const btn = $('[data-action="reset-polished-note"]'); if (btn) btn.disabled = el.value === DEFAULT_POLISHED_NOTE; }
     await persist();
     toast('保存しました');
   }
