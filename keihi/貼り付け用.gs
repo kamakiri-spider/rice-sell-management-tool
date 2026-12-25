@@ -130,24 +130,23 @@ function opAdd_(a, me) {
     const name = '領収書_' + Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyyMMdd_HHmmss') + '_' + id.slice(0, 4) + '.jpg';
     photo = DriveApp.getFolderById(prop_('photos')).createFile(Utilities.newBlob(Utilities.base64Decode(a.photo), 'image/jpeg', name)).getId();
   }
-  const r = Object.assign({ date: '', store: '', memo: '', payer: me, items: [], off: false, ok: false, check: [], err: '', status: 'done' }, clean_(a.data || {}), { photo: photo, created: Date.now() });
+  const r = Object.assign({ date: '', store: '', memo: '', payer: me, items: [], off: false, ok: false, check: [], err: '', status: 'done' }, clean_(a.data || {}), { payer: me, photo: photo, created: Date.now() });
   if (photo) { r.status = 'reading'; r.readAt = Date.now(); }
   locked_(() => put_(book_().getSheetByName(DATA).getLastRow() + 1, id, r));
   return Object.assign({ id: id }, r);
 }
+/* 直す・除外する・消す・読み直すのは、その領収書を払った本人だけ。相手は見るだけ */
+function mine_(r, me) { if ((r.payer === 'b' ? 'b' : 'a') !== me) throw new Error('NOTYOURS'); }
 function opPatch_(a, me, inner) {
   return locked_(() => {
     const x = find_(String(a.id)), d = clean_(a.data || {});
-    if (!inner && (x.r.payer === 'b' ? 'b' : 'a') !== me) {      // 相手が払った領収書：負担する人と払った人は変えられない
-      if (d.status === 'reading' && x.r.status === 'done') throw new Error('NOTYOURS');
-      delete d.payer;
-      if (d.items) d.items.forEach((i, n) => { i.who = ((x.r.items || [])[n] || {}).who || 'both'; });
-    }
+    if (!inner) mine_(x.r, me);
     const r = Object.assign(x.r, d); put_(x.at, x.id, r); return show_(x.id, r); });
 }
-function opDel_(a) {
+function opDel_(a, me) {
   return locked_(() => {
     const x = allRows_().find(x => x.id === String(a.id)); if (!x) return {};
+    mine_(x.r, me);
     book_().getSheetByName(DATA).deleteRow(x.at);
     if (x.r.photo) try { DriveApp.getFileById(x.r.photo).setTrashed(true); } catch (e) { }
     return {};
@@ -165,7 +164,7 @@ function opPhoto_(a) {
 /* ---- 読み取り：Google ドライブの文字認識 → 決まりにそって整理 ---- */
 function opRead_(a, me) {
   const id = String(a.id), x = find_(id); let got;
-  if (x.r.status === 'done' && (x.r.payer === 'b' ? 'b' : 'a') !== me) throw new Error('NOTYOURS');
+  mine_(x.r, me);
   try {
     const text = ocr_(DriveApp.getFileById(x.r.photo).getBlob());
     if (text.replace(/\s/g, '').length < 6) got = { status: 'error', err: '文字を読み取れませんでした。明るい所で撮り直すか、内容を入力してください。' };
@@ -405,7 +404,7 @@ function pageHtml_() {
     "#sum{font-size:clamp(40px,12vw,56px);line-height:1.05;font-weight:900;font-variant-numeric:tabular-nums}",
     "#sub{font-size:14px;min-height:22px}",
     "#now{font-weight:700;font-size:18px;line-height:1.4;margin-top:4px}",
-    ".fix{grid-column:1/-1;font-weight:700}select:disabled{opacity:1;color:var(--sub);background:var(--soft)}",
+    ".vi{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 12px;padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.vi small{grid-column:1/-1;font-size:14px;color:var(--sub)}.vi.x b{text-decoration:line-through;color:var(--sub)}",
     ".ow{grid-column:1/-1;font-size:15px;font-weight:700;color:var(--act)}.ow:empty{display:none}.mt.ow{font-size:14px}",
     ".pays{background:var(--ho);color:var(--hoink);padding:12px 14px;border-radius:12px;font-weight:700;font-size:18px;line-height:1.4}.pays small{display:block;font-size:14px;font-weight:500}",
     ".payf{display:grid;gap:10px;background:var(--soft);padding:14px;border-radius:12px}.payf .hint{margin:0}.payf .ln{background:var(--bg)}",
@@ -501,7 +500,7 @@ function pageHtml_() {
     "    <div class=\"grid\"><label class=\"f\">持ち主の名前<input id=\"na\"></label><label class=\"f\">もう一人の名前<input id=\"nb\"></label></div>",
     "    <label class=\"f\" style=\"margin-top:10px\"><span id=\"shl\"></span><input id=\"share\" inputmode=\"numeric\"></label>",
     "    <p class=\"hint\">共同負担の分をどう分けるかです。50なら折半です。変えると、すべての年の精算額が計算し直されます。</p>",
-    "    <p class=\"hint\" style=\"margin-top:32px\">プログラムの版：2026年12月25日 第4版</p>",
+    "    <p class=\"hint\" style=\"margin-top:32px\">プログラムの版：2026年12月25日 第5版</p>",
     "    <button class=\"ln\" id=\"who\" hidden></button>",
     "  </section>",
     "</main>",
@@ -567,7 +566,7 @@ function pageHtml_() {
     "  if(busy[id])return;busy[id]=1;",
     "  while(pend[id]){fly[id]=pend[id];delete pend[id];",
     "    try{const r=await save('patch',{id,data:fly[id]});if(snap[id])snap[id]=r}",
-    "    catch(e){toast(/GONE/.test(e?.message)?'この領収書はもう一人が削除しました。':'保存できませんでした。通信を確認して、もう一度操作してください。')}",
+    "    catch(e){toast(/GONE/.test(e?.message)?'この領収書はもう一人が削除しました。':/NOTYOURS/.test(e?.message)?'直せるのは、払った本人だけです。':'保存できませんでした。通信を確認して、もう一度操作してください。')}",
     "    delete fly[id]}",
     "  delete busy[id];draw()}",
     "",
@@ -637,7 +636,7 @@ function pageHtml_() {
     "  for(const r of v){const m=monOf(r);",
     "    if(m!==cur){cur=m;h+=`<div class=\"mh\"><span>${m?m+'月':'日付がまだないもの'}</span><span>${yen(v.filter(x=>monOf(x)===m).reduce((s,x)=>s+net(x),0))}</span></div>`}",
     "    const rd=r.status==='reading'&&!stale(r),its=items(r),cs=[...new Set(its.filter(i=>!i.off&&(!i.rest||num(i.amount))).map(i=>i.cat))],xo=its.filter(i=>i.off).length,ws=[...new Set(its.filter(i=>!i.off&&(!i.rest||num(i.amount))).map(i=>whoName(i.who)))];",
-    "    h+=`<div class=\"row${r.off?' off':''}\"><button class=\"open\" data-o=\"${esc(r.id)}\"><span class=\"day\">${m?+r.date.slice(8):'–'}</span><span><span class=\"st\">${rd?'読み取り中…':esc(r.store||'支払先なし')}</span><span class=\"mt\">${r.off?'除外中　':w(r)?'<span class=\"tag\">要確認</span>　':''}${xo&&!r.off?xo+'品を除外　':''}${rd?'終わるまで画面を開いておいてください':esc([cs[0]?cs[0]+(cs.length>1?` ほか${cs.length-1}`:''):'',name(r.payer)+'が支払い',ws.length>1?'負担は品目別':ws[0]&&ws[0]!=='共同'?ws[0]+'の負担':''].filter(Boolean).join('・'))}</span><span class=\"mt ow\">${rd?'':esc(oweText(oweAll(r)))}</span></span><span class=\"am\">${rd?'':yen(r.off?gross(r):net(r))}</span></button><button class=\"ex\" data-x=\"${esc(r.id)}\">${r.off?'戻す':'除外'}</button></div>`}",
+    "    h+=`<div class=\"row${r.off?' off':''}\"><button class=\"open\" data-o=\"${esc(r.id)}\"><span class=\"day\">${m?+r.date.slice(8):'–'}</span><span><span class=\"st\">${rd?'読み取り中…':esc(r.store||'支払先なし')}</span><span class=\"mt\">${r.off?'除外中　':w(r)?'<span class=\"tag\">要確認</span>　':''}${xo&&!r.off?xo+'品を除外　':''}${rd?'終わるまで画面を開いておいてください':esc([cs[0]?cs[0]+(cs.length>1?` ほか${cs.length-1}`:''):'',name(r.payer)+'が支払い',ws.length>1?'負担は品目別':ws[0]&&ws[0]!=='共同'?ws[0]+'の負担':''].filter(Boolean).join('・'))}</span><span class=\"mt ow\">${rd?'':esc(oweText(oweAll(r)))}</span></span><span class=\"am\">${rd?'':yen(r.off?gross(r):net(r))}</span></button>${mineR(r)?`<button class=\"ex\" data-x=\"${esc(r.id)}\">${r.off?'戻す':'除外'}</button>`:''}</div>`}",
     "  html($('list'),h)}",
     "",
     "function drawSum(live,total){",
@@ -663,10 +662,17 @@ function pageHtml_() {
     "const opt=(l,v)=>l.map(([k,t])=>`<option value=\"${esc(k)}\"${k===v?' selected':''}>${esc(t)}</option>`).join('');",
     "const html=(el,h)=>{if(el._h!==h){el._h=h;el.innerHTML=h}};   // 変わったときだけ描き直す",
     "const seg=(n,v)=>`<div class=\"seg\" role=\"group\" aria-label=\"負担する人\">${[['both','共同負担'],['a',conf.a+'だけ'],['b',conf.b+'だけ']].map(([k,t])=>`<button data-a=\"who\" data-n=\"${n}\" data-w=\"${k}\" aria-pressed=\"${k===v}\">${esc(t)}</button>`).join('')}</div>`;",
+    "/* 相手が払った領収書は見るだけ */",
+    "const viewOf=(r,tot)=>`<p class=\"hint\" style=\"margin:0\">${esc(name(r.payer))}が払った領収書なので、見るだけです。直したい所があれば、${esc(name(r.payer))}に伝えてください。</p>",
+    "  <div><b style=\"font-size:19px\">${esc(r.store||'支払先なし')}</b><br>${isDate(r.date)?esc(r.date.replace(/-0?/g,'/')):'日付なし'}・${esc(name(r.payer))}が支払い</div>",
+    "  <div><b>品目と負担</b>${items(r).filter(i=>!i.rest||num(i.amount)).map(i=>`<div class=\"vi${i.off?' x':''}\"><b>${esc(i.name||'品名なし')}</b><b>${yen(i.amount)}</b><small>${esc(i.cat)}・${i.off?'除外中':esc(i.who==='a'||i.who==='b'?whoName(i.who)+'だけの負担':'共同負担')}</small><small>${esc(oweText(owe(r,i)))}</small></div>`).join('')}</div>",
+    "  <div class=\"tot\"><span>${r.off?'除外中の金額':'経費に入れる金額'}</span><b id=\"s-tot\">${tot}</b></div>",
+    "  <div class=\"pays\"><small>この領収書の精算（${esc(name(r.payer))}が支払い済み）</small><span id=\"s-owe\">${esc(oweText(oweAll(r))||'支払いなし')}</span></div>",
+    "  ${r.memo?`<div>メモ：${esc(r.memo)}</div>`:''}`;",
     "let last='',hold=0,ht;   // hold: 指で押している間と直後は描き直さない（ボタンが消えて押せなくなるため）",
     "function drawSheet(force){",
     "  const d=$('dlg');if(!snap[openId]){if(d.open)d.close();return}",
-    "  const r=row(openId),dup=dupMap(rows()),w=why(r,dup),rd=r.status==='reading'&&!stale(r);",
+    "  const r=row(openId),dup=dupMap(rows()),w=why(r,dup),rd=r.status==='reading'&&!stale(r),my=mineR(r);",
     "  const tot=yen(r.off?gross(r):net(r));",
     "  const sig=JSON.stringify([r,w,rd,conf]);if(!force&&sig===last)return;",
     "  if(!force&&d.contains(document.activeElement)&&/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)||!force&&Date.now()<hold){const t=$('s-tot');if(t)t.textContent=tot;const o=$('s-owe');if(o)o.textContent=oweText(oweAll(r))||'支払いなし';items(r).forEach((i,n)=>{const e=$('o-'+n);if(e)e.textContent=oweText(owe(r,i))});",
@@ -676,35 +682,36 @@ function pageHtml_() {
     "  d.innerHTML=`<div class=\"dh\"><span>${r.off?'除外中の領収書':'領収書の内容'}</span><button data-a=\"close\">閉じる</button></div><div class=\"db\">",
     "  ${r.photo?`<button class=\"ph${z?' z':''}\" data-a=\"zoom\" aria-label=\"写真を拡大・縮小\">${photos[r.id]?`<img alt=\"領収書の写真\" src=\"${esc(photos[r.id])}\">`:'<span>写真を読み込んでいます…</span>'}</button>`:''}",
     "  ${rd?'<p>読み取っています。終わるまで画面を開いておいてください。</p>':''}",
-    "  ${w.length?`<div class=\"note\" style=\"margin:0\">${w.map(x=>`<p>${esc(x)}</p>`).join('')}${r.status!=='error'&&!stale(r)&&isDate(r.date)?'<button class=\"ln\" data-a=\"ok\">確認しました</button>':''}</div>`:''}",
-    "  ${r.photo&&!rd&&(r.status==='error'||stale(r))?'<button class=\"big\" data-a=\"reread\">もう一度読み取る</button>':''}",
-    "  ${rd?'':`<div class=\"grid\"><label class=\"f\">日付<input type=\"date\" id=\"s-date\" data-k=\"date\" value=\"${esc(r.date)}\"></label><label class=\"f\">払った人<select id=\"s-payer\" data-k=\"payer\"${mineR(r)?'':' disabled'}>${opt([['a',conf.a],['b',conf.b]],r.payer)}</select></label></div>",
+    "  ${w.length?`<div class=\"note\" style=\"margin:0\">${w.map(x=>`<p>${esc(x)}</p>`).join('')}${my&&r.status!=='error'&&!stale(r)&&isDate(r.date)?'<button class=\"ln\" data-a=\"ok\">確認しました</button>':''}</div>`:''}",
+    "  ${my&&r.photo&&!rd&&(r.status==='error'||stale(r))?'<button class=\"big\" data-a=\"reread\">もう一度読み取る</button>':''}",
+    "  ${rd?'':!my?viewOf(r,tot):`<div class=\"grid\"><label class=\"f\">日付<input type=\"date\" id=\"s-date\" data-k=\"date\" value=\"${esc(r.date)}\"></label><label class=\"f\">払った人<select id=\"s-payer\" data-k=\"payer\">${opt([['a',conf.a],['b',conf.b]],r.payer)}</select></label></div>",
     "  <label class=\"f\">支払先<input id=\"s-store\" data-k=\"store\" value=\"${esc(r.store)}\"></label>",
-    "  <div><b>品目と負担</b>${mineR(r)?'':`<p class=\"hint\">${esc(name(r.payer))}が払った領収書なので、負担を変えられるのは${esc(name(r.payer))}だけです。</p>`}${mineR(r)&&items(r).length>1?`<div class=\"f\" style=\"margin-top:8px\">全部の品目をまとめて変える${seg('all',items(r).every(i=>(i.who||'both')===(items(r)[0].who||'both'))?items(r)[0].who||'both':'')}</div>`:''}${items(r).map((i,n)=>`<div class=\"it${i.off?' x':''}\"${i.rest&&!num(i.amount)?' hidden':''}><input id=\"i-n${n}\" data-i=\"${n}\" data-k=\"name\" aria-label=\"品目\" placeholder=\"品目\" value=\"${esc(i.name)}\"><input id=\"i-a${n}\" class=\"num\" data-i=\"${n}\" data-k=\"amount\" aria-label=\"金額\" value=\"${esc(num(i.amount).toLocaleString('ja-JP'))}\"><select id=\"i-c${n}\" data-i=\"${n}\" data-k=\"cat\" aria-label=\"科目\">${opt(CATS.map(c=>[c,c]),i.cat)}</select><button data-a=\"item\" data-n=\"${n}\">${i.off?'戻す':'除外'}</button>${mineR(r)?seg(n,i.who||'both'):`<span class=\"fix\">負担：${esc(i.who==='a'||i.who==='b'?whoName(i.who)+'だけ':'共同')}</span>`}<span class=\"ow\" id=\"o-${n}\">${esc(oweText(owe(r,i)))}</span></div>`).join('')}",
+    "  <div><b>品目と負担</b>${items(r).length>1?`<div class=\"f\" style=\"margin-top:8px\">全部の品目をまとめて変える${seg('all',items(r).every(i=>(i.who||'both')===(items(r)[0].who||'both'))?items(r)[0].who||'both':'')}</div>`:''}${items(r).map((i,n)=>`<div class=\"it${i.off?' x':''}\"${i.rest&&!num(i.amount)?' hidden':''}><input id=\"i-n${n}\" data-i=\"${n}\" data-k=\"name\" aria-label=\"品目\" placeholder=\"品目\" value=\"${esc(i.name)}\"><input id=\"i-a${n}\" class=\"num\" data-i=\"${n}\" data-k=\"amount\" aria-label=\"金額\" value=\"${esc(num(i.amount).toLocaleString('ja-JP'))}\"><select id=\"i-c${n}\" data-i=\"${n}\" data-k=\"cat\" aria-label=\"科目\">${opt(CATS.map(c=>[c,c]),i.cat)}</select><button data-a=\"item\" data-n=\"${n}\">${i.off?'戻す':'除外'}</button>${seg(n,i.who||'both')}<span class=\"ow\" id=\"o-${n}\">${esc(oweText(owe(r,i)))}</span></div>`).join('')}",
     "  <button data-a=\"add\" style=\"padding:0;font-weight:700;color:var(--act)\">＋ 品目を足す</button></div>",
     "  <div class=\"tot\"><span>${r.off?'除外中の金額':'経費に入れる金額'}</span><b id=\"s-tot\">${tot}</b></div>",
     "  <div class=\"pays\"><small>この領収書の精算（${esc(name(r.payer))}が支払い済み）</small><span id=\"s-owe\">${esc(oweText(oweAll(r))||'支払いなし')}</span></div>",
     "  <label class=\"f\">メモ<input id=\"s-memo\" data-k=\"memo\" value=\"${esc(r.memo)}\"></label>`}",
-    "  ${r.photo&&r.status==='done'?`${mineR(r)?`<button class=\"ln\" data-a=\"redo\">${redo?'もう一度押すと読み直します（直した内容は消えます）':'品目を読み取り直す'}</button>`:''}${window.backend?'':'<button class=\"ln\" data-a=\"text\">読み取った文字を見る</button>'}${texts[r.id]!=null?`<pre style=\"white-space:pre-wrap;font:14px/1.5 inherit;background:var(--soft);padding:12px;border-radius:10px;margin:0;user-select:text;-webkit-user-select:text\">${esc(texts[r.id]||'まだ保存されていません。「品目を読み取り直す」を押すと見られます。')}</pre>`:''}`:''}",
-    "  <button class=\"ln\" data-a=\"off\">${r.off?'集計に戻す':'この領収書をまるごと除外'}</button>",
-    "  ${rd?'':`<button class=\"del\" data-a=\"del\">${armed?'もう一度押すと完全に削除します（元に戻せません）':'完全に削除'}</button>`}</div>`;",
+    "  ${r.photo&&r.status==='done'?`${my?`<button class=\"ln\" data-a=\"redo\">${redo?'もう一度押すと読み直します（直した内容は消えます）':'品目を読み取り直す'}</button>`:''}${window.backend?'':'<button class=\"ln\" data-a=\"text\">読み取った文字を見る</button>'}${texts[r.id]!=null?`<pre style=\"white-space:pre-wrap;font:14px/1.5 inherit;background:var(--soft);padding:12px;border-radius:10px;margin:0;user-select:text;-webkit-user-select:text\">${esc(texts[r.id]||'まだ保存されていません。「品目を読み取り直す」を押すと見られます。')}</pre>`:''}`:''}",
+    "  ${my?`<button class=\"ln\" data-a=\"off\">${r.off?'集計に戻す':'この領収書をまるごと除外'}</button>`:''}",
+    "  ${rd||!my?'':`<button class=\"del\" data-a=\"del\">${armed?'もう一度押すと完全に削除します（元に戻せません）':'完全に削除'}</button>`}</div>`;",
     "  d.scrollTop=y}",
     "function show(id){openId=id;armed=redo=false;last='';drawSheet(true);if(row(id).photo&&!photos[id])api('photo',{id}).then(p=>{if(p.b64||p.url){photos[id]=p.url||'data:image/jpeg;base64,'+p.b64;last='';if(openId===id)drawSheet(false)}}).catch(()=>{});if(!$('dlg').open)$('dlg').showModal();$('dlg').scrollTop=0}",
     "$('dlg').addEventListener('close',()=>{document.activeElement?.blur?.();document.body.append($('toast'));openId=null});",
     "$('dlg').addEventListener('pointerdown',()=>hold=Date.now()+1500,true);",
     "for(const t of ['pointerup','pointercancel'])$('dlg').addEventListener(t,()=>hold=Date.now()+400,true);",
     "$('dlg').addEventListener('focusout',()=>hold=Math.max(hold,Date.now()+400),true);",
-    "$('dlg').addEventListener('change',e=>{const t=e.target,k=t.dataset.k,id0=openId;if(!k||!openId)return;",
+    "$('dlg').addEventListener('change',e=>{const t=e.target,k=t.dataset.k,id0=openId;if(!k||!openId||!mineR(row(openId)))return;",
     "  if(t.dataset.i!=null){const its=items(row(openId)).map(x=>({...x})),i=its[+t.dataset.i];if(!i)return;const old=num(i.amount);i[k]=k==='amount'?num(t.value):t.value;",
     "    if(k==='amount'){t.value=i.amount.toLocaleString('ja-JP');const x=its.findIndex(y=>y.rest);   // 「残り」から差し引いて、領収書の合計を保つ",
     "      if(i.rest)delete i.rest;else if(x>=0){its[x].amount=num(its[x].amount)+old-i.amount;const f=$('i-a'+x);if(f){f.value=its[x].amount.toLocaleString('ja-JP');f.closest('.it').hidden=!its[x].amount}}}",
     "    edit({items:its})}",
     "  else if(k==='payer'&&t.value!==me){t.value=me;const o=me==='a'?'b':'a';     // 相手のものにすると自分では戻せないので、先に確かめる",
-    "    toast(`${name(o)}が払ったことにしますか？ 後から変えられるのは${name(o)}だけです。`,()=>patch(id0,{payer:o}),'変える')}",
+    "    toast(`${name(o)}が払ったことにしますか？ 後から変えられるのは${name(o)}だけです。`,()=>{patch(id0,{payer:o});openId===id0&&drawSheet(true)},'変える')}",
     "  else edit({[k]:t.value})});",
     "const edit=d=>{const r=row(openId);patch(openId,r.status==='error'||stale(r)?{...d,status:'done',err:''}:d)};",
     "$('dlg').addEventListener('click',async e=>{const d=$('dlg');if(e.target===d)return d.close();",
     "  const b=e.target.closest('[data-a]');if(!b)return;const a=b.dataset.a,id=openId,r=row(id);",
+    "  if(!mineR(r)&&!['close','zoom','text'].includes(a))return;",
     "  if(a==='close')d.close();",
     "  if(a==='zoom')b.classList.toggle('z');",
     "  if(a==='ok')patch(id,{ok:true,check:[]}),drawSheet(true);",
@@ -712,7 +719,7 @@ function pageHtml_() {
     "  if(a==='reread')read(id,true);",
     "  if(a==='redo'){if(!redo){redo=true;return drawSheet(true)}redo=false;delete texts[id];read(id,true)}",
     "  if(a==='text')api('text',{id}).then(x=>{texts[id]=x.text;if(openId===id)drawSheet(true)}).catch(()=>toast('読み込めませんでした。'));",
-    "  if(a==='who'&&mineR(r))edit({items:items(r).map((x,i)=>b.dataset.n==='all'||i===+b.dataset.n?{...x,who:b.dataset.w}:x)}),drawSheet(true);",
+    "  if(a==='who')edit({items:items(r).map((x,i)=>b.dataset.n==='all'||i===+b.dataset.n?{...x,who:b.dataset.w}:x)}),drawSheet(true);",
     "  if(a==='add')edit({items:[...items(r),{name:'',amount:0,cat:items(r)[0]?.cat||'雑費',off:false,who:'both'}]}),drawSheet(true);",
     "  if(a==='item'){const n=+b.dataset.n,on=!items(r)[n]?.off,tg=v=>patch(id,{items:items(row(id)).map((x,i)=>i===n?{...x,off:v}:x)});tg(on);drawSheet(true);toast(on?'この品目を除外しました':'この品目を戻しました',()=>{tg(!on);openId&&drawSheet(true)})}",
     "  if(a==='del'){if(!armed){armed=true;return drawSheet(true)}",

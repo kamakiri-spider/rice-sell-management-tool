@@ -130,24 +130,23 @@ function opAdd_(a, me) {
     const name = '領収書_' + Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyyMMdd_HHmmss') + '_' + id.slice(0, 4) + '.jpg';
     photo = DriveApp.getFolderById(prop_('photos')).createFile(Utilities.newBlob(Utilities.base64Decode(a.photo), 'image/jpeg', name)).getId();
   }
-  const r = Object.assign({ date: '', store: '', memo: '', payer: me, items: [], off: false, ok: false, check: [], err: '', status: 'done' }, clean_(a.data || {}), { photo: photo, created: Date.now() });
+  const r = Object.assign({ date: '', store: '', memo: '', payer: me, items: [], off: false, ok: false, check: [], err: '', status: 'done' }, clean_(a.data || {}), { payer: me, photo: photo, created: Date.now() });
   if (photo) { r.status = 'reading'; r.readAt = Date.now(); }
   locked_(() => put_(book_().getSheetByName(DATA).getLastRow() + 1, id, r));
   return Object.assign({ id: id }, r);
 }
+/* 直す・除外する・消す・読み直すのは、その領収書を払った本人だけ。相手は見るだけ */
+function mine_(r, me) { if ((r.payer === 'b' ? 'b' : 'a') !== me) throw new Error('NOTYOURS'); }
 function opPatch_(a, me, inner) {
   return locked_(() => {
     const x = find_(String(a.id)), d = clean_(a.data || {});
-    if (!inner && (x.r.payer === 'b' ? 'b' : 'a') !== me) {      // 相手が払った領収書：負担する人と払った人は変えられない
-      if (d.status === 'reading' && x.r.status === 'done') throw new Error('NOTYOURS');
-      delete d.payer;
-      if (d.items) d.items.forEach((i, n) => { i.who = ((x.r.items || [])[n] || {}).who || 'both'; });
-    }
+    if (!inner) mine_(x.r, me);
     const r = Object.assign(x.r, d); put_(x.at, x.id, r); return show_(x.id, r); });
 }
-function opDel_(a) {
+function opDel_(a, me) {
   return locked_(() => {
     const x = allRows_().find(x => x.id === String(a.id)); if (!x) return {};
+    mine_(x.r, me);
     book_().getSheetByName(DATA).deleteRow(x.at);
     if (x.r.photo) try { DriveApp.getFileById(x.r.photo).setTrashed(true); } catch (e) { }
     return {};
@@ -165,7 +164,7 @@ function opPhoto_(a) {
 /* ---- 読み取り：Google ドライブの文字認識 → 決まりにそって整理 ---- */
 function opRead_(a, me) {
   const id = String(a.id), x = find_(id); let got;
-  if (x.r.status === 'done' && (x.r.payer === 'b' ? 'b' : 'a') !== me) throw new Error('NOTYOURS');
+  mine_(x.r, me);
   try {
     const text = ocr_(DriveApp.getFileById(x.r.photo).getBlob());
     if (text.replace(/\s/g, '').length < 6) got = { status: 'error', err: '文字を読み取れませんでした。明るい所で撮り直すか、内容を入力してください。' };
