@@ -139,7 +139,7 @@ const row=id=>({...snap[id],...fly[id],...pend[id],id});
 const rows=()=>Object.keys(snap).map(row);
 const half=i=>{const n=num(i.amount);return i.who==='a'?n:i.who==='b'?0:Math.round(n*conf.share/100)};  // 1つの品目のうち a の負担分
 const whoName=w=>w==='a'?conf.a:w==='b'?conf.b:'共同';
-const api=(op,arg)=>new Promise((ok,ng)=>{const g=window.google?.script?.run;if(!g)return ng(new Error('NOGAS'));
+const api=(op,arg)=>window.backend?window.backend(op,arg):new Promise((ok,ng)=>{const g=window.google?.script?.run;if(!g)return ng(new Error('NOGAS'));
   g.withSuccessHandler(s=>ok(JSON.parse(s))).withFailureHandler(ng).api(KEY,op,arg||{})});
 const save=async(op,arg)=>{mut++;busyN++;try{return await api(op,arg)}finally{busyN--;mut++}};
 const name=k=>k==='b'?conf.b:conf.a;
@@ -264,7 +264,7 @@ function drawSheet(force){
   last=sig;const y=d.scrollTop,z=d.querySelector('.ph.z');
   $('toast').parentNode===d&&document.body.append($('toast'));
   d.innerHTML=`<div class="dh"><span>${r.off?'除外中の領収書':'領収書の内容'}</span><button data-a="close">閉じる</button></div><div class="db">
-  ${r.photo?`<button class="ph${z?' z':''}" data-a="zoom" aria-label="写真を拡大・縮小">${photos[r.id]?`<img alt="領収書の写真" src="${photos[r.id]}">`:'<span>写真を読み込んでいます…</span>'}</button>`:''}
+  ${r.photo?`<button class="ph${z?' z':''}" data-a="zoom" aria-label="写真を拡大・縮小">${photos[r.id]?`<img alt="領収書の写真" src="${esc(photos[r.id])}">`:'<span>写真を読み込んでいます…</span>'}</button>`:''}
   ${rd?'<p>読み取っています。終わるまで画面を開いておいてください。</p>':''}
   ${w.length?`<div class="note" style="margin:0">${w.map(x=>`<p>${esc(x)}</p>`).join('')}${r.status!=='error'&&!stale(r)&&isDate(r.date)?'<button class="ln" data-a="ok">確認しました</button>':''}</div>`:''}
   ${r.photo&&!rd&&(r.status==='error'||stale(r))?'<button class="big" data-a="reread">もう一度読み取る</button>':''}
@@ -274,11 +274,11 @@ function drawSheet(force){
   <button data-a="add" style="padding:0;font-weight:700;color:var(--act)">＋ 品目を足す</button></div>
   <div class="tot"><span>${r.off?'除外中の金額':'経費に入れる金額'}</span><b id="s-tot">${tot}</b></div>
   <label class="f">メモ<input id="s-memo" data-k="memo" value="${esc(r.memo)}"></label>`}
-  ${r.photo&&r.status==='done'?`<button class="ln" data-a="redo">${redo?'もう一度押すと読み直します（直した内容は消えます）':'品目を読み取り直す'}</button><button class="ln" data-a="text">読み取った文字を見る</button>${texts[r.id]!=null?`<pre style="white-space:pre-wrap;font:14px/1.5 inherit;background:var(--soft);padding:12px;border-radius:10px;margin:0;user-select:text;-webkit-user-select:text">${esc(texts[r.id]||'まだ保存されていません。「品目を読み取り直す」を押すと見られます。')}</pre>`:''}`:''}
+  ${r.photo&&r.status==='done'?`<button class="ln" data-a="redo">${redo?'もう一度押すと読み直します（直した内容は消えます）':'品目を読み取り直す'}</button>${window.backend?'':'<button class="ln" data-a="text">読み取った文字を見る</button>'}${texts[r.id]!=null?`<pre style="white-space:pre-wrap;font:14px/1.5 inherit;background:var(--soft);padding:12px;border-radius:10px;margin:0;user-select:text;-webkit-user-select:text">${esc(texts[r.id]||'まだ保存されていません。「品目を読み取り直す」を押すと見られます。')}</pre>`:''}`:''}
   <button class="ln" data-a="off">${r.off?'集計に戻す':'この領収書をまるごと除外'}</button>
   ${rd?'':`<button class="del" data-a="del">${armed?'もう一度押すと完全に削除します（元に戻せません）':'完全に削除'}</button>`}</div>`;
   d.scrollTop=y}
-function show(id){openId=id;armed=redo=false;last='';drawSheet(true);if(row(id).photo&&!photos[id])api('photo',{id}).then(p=>{if(p.b64){photos[id]='data:image/jpeg;base64,'+p.b64;last='';if(openId===id)drawSheet(false)}}).catch(()=>{});if(!$('dlg').open)$('dlg').showModal();$('dlg').scrollTop=0}
+function show(id){openId=id;armed=redo=false;last='';drawSheet(true);if(row(id).photo&&!photos[id])api('photo',{id}).then(p=>{if(p.b64||p.url){photos[id]=p.url||'data:image/jpeg;base64,'+p.b64;last='';if(openId===id)drawSheet(false)}}).catch(()=>{});if(!$('dlg').open)$('dlg').showModal();$('dlg').scrollTop=0}
 $('dlg').addEventListener('close',()=>{document.activeElement?.blur?.();document.body.append($('toast'));openId=null});
 $('dlg').addEventListener('pointerdown',()=>hold=Date.now()+1500,true);
 for(const t of ['pointerup','pointercancel'])$('dlg').addEventListener(t,()=>hold=Date.now()+400,true);
@@ -316,9 +316,11 @@ let sq=Promise.resolve();
 for(const [i,k] of [['na','a'],['nb','b'],['share','share']])$(i).onchange=()=>{if(!can())return draw();
   const v=k==='share'?Math.min(100,Math.max(0,num($(i).value))):$(i).value.trim().slice(0,20);if(v==='')return draw();conf={...conf,[k]:v};draw();
   const c={...conf};sq=sq.then(()=>save('conf',c)).catch(()=>toast('設定を保存できませんでした。'))};
+const CSV=window.backend?'この年の明細をCSVで保存':'この年の表をスプレッドシートに作る';
+if(window.backend){$('csv').textContent=CSV;$('csv').nextElementSibling.textContent='二人それぞれの負担額も入ります。除外したものと日付のないものは入りません。'}
 $('csv').onclick=async()=>{if(!can())return;const b=$('csv');b.disabled=true;b.textContent='作っています…';
-  try{const r=await api('ledger',{year});toast(`スプレッドシートに${year}年の表を作りました（${r.n}行）`)}catch{toast('表を作れませんでした。時間をおいてもう一度お試しください。')}
-  b.disabled=false;b.textContent='この年の表をスプレッドシートに作る'};
+  try{const r=await api('ledger',{year});toast(!r.n?`${year}年の明細はまだありません`:window.backend?`${r.n}行を書き出しました`:`スプレッドシートに${year}年の表を作りました（${r.n}行）`)}catch(e){if(e?.code!=='declined')toast('表を作れませんでした。時間をおいてもう一度お試しください。')}
+  b.disabled=false;b.textContent=CSV};
 
 /* ---- 起動 ---- */
 let pt;async function poll(){     // もう一人の変更を取り込む。保存中に届いた古い内容は使わない
