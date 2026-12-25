@@ -110,8 +110,8 @@ function opList_(a) {
   return { rev: rev, conf: JSON.parse(prop_('conf')), rows: allRows_().map(x => show_(x.id, x.r)), pays: allRows_(PAYS).map(x => Object.assign(x.r, { id: x.id })) };
 }
 /* 二人の間で実際に払ったお金の記録。year は何年分の精算か（翌年1月に払っても前の年の分にできる） */
-function opPayAdd_(a) {
-  const p = { year: Math.round(Number(a.year)), date: validDate_(a.date) ? a.date : '', from: a.from === 'a' ? 'a' : 'b', amount: Math.round(Number(a.amount)), created: Date.now() };
+function opPayAdd_(a, me) {     // 払った本人だけが記録できる。誰が払ったかは、画面ではなくリンクの鍵で決める
+  const p = { year: Math.round(Number(a.year)), date: validDate_(a.date) ? a.date : '', from: me, amount: Math.round(Number(a.amount)), created: Date.now() };
   if (!(p.year > 2000 && p.year < 2100) || !p.date || !(p.amount > 0 && p.amount < 1e9)) throw new Error('BADPAY');
   const id = Utilities.getUuid();
   return locked_(() => {
@@ -121,8 +121,8 @@ function opPayAdd_(a) {
     return Object.assign({ id: id }, p);
   });
 }
-function opPayDel_(a) {
-  return locked_(() => { const x = allRows_(PAYS).find(x => x.id === String(a.id)); if (x) book_().getSheetByName(PAYS).deleteRow(x.at); return {}; });
+function opPayDel_(a, me) {
+  return locked_(() => { const x = allRows_(PAYS).find(x => x.id === String(a.id)); if (x && x.r.from !== me) throw new Error('NOTYOURS'); if (x) book_().getSheetByName(PAYS).deleteRow(x.at); return {}; });
 }
 function opAdd_(a, me) {
   const id = Utilities.getUuid(); let photo = '';

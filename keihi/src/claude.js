@@ -59,12 +59,12 @@ const ops={
   async list(){const d=await db(),[q,ps,c]=await Promise.all([d.collection('receipts').get(),d.collection('pays').get(),d.doc('meta/settings').get()]),v=c.exists?c.data():{};
     return {rev:'',conf:{a:String(v.a||'持ち主'),b:String(v.b||'相手'),share:Number.isFinite(v.share)?v.share:50},rows:q.docs.map(x=>({...x.data(),id:x.id})),pays:ps.docs.map(x=>({...x.data(),id:x.id}))}},
   async payAdd(p){const id=crypto.randomUUID(),v={year:p.year,date:p.date,from:p.from==='a'?'a':'b',amount:p.amount,created:Date.now()};await (await db()).doc('pays/'+id).set(v);return {...v,id}},
+  // 本人確認の代わりは画面の切り替え（お試し用）。Google 版ではリンクの鍵で決まる
   async payDel({id}){await (await db()).doc('pays/'+id).delete();return {}},
   async add({photo,data}){const id=crypto.randomUUID();let pid='';
     if(photo){const s=atob(photo),u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);
       const b=new Blob([u],{type:'image/jpeg'}),as=await cap('assets');if(!as)throw new Error('NOASSETS');pid=(await as.upload(b)).id;blobs[id]=b}
-    const mine=await (await cap('user'))?.isOwner?.();
-    const r={date:'',store:'',memo:'',payer:mine===false?'b':'a',items:[],off:false,ok:false,check:[],err:'',status:pid?'reading':'done',readAt:Date.now(),part:0,...data,photo:pid,created:Date.now()};
+        const r={date:'',store:'',memo:'',payer:'a',items:[],off:false,ok:false,check:[],err:'',status:pid?'reading':'done',readAt:Date.now(),part:0,...data,photo:pid,created:Date.now()};
     await (await ref(id)).set(r);return {...r,id}},
   async patch({id,data}){const d=await ref(id);try{await d.update(data)}catch(e){if(e?.code==='invalid_argument'&&!(await d.get()).exists)throw new Error('GONE');throw e}
     return {...(await d.get()).data(),id}},

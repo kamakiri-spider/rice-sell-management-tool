@@ -107,10 +107,9 @@ dialog::backdrop{background:#0009}
   </section>
   <section id="v-sum" hidden>
     <div id="settle"></div>
-    <button class="big" id="payopen">精算したお金を記録</button>
+    <button class="big" id="payopen"></button><p class="hint" id="paywait"></p>
     <form id="payform" class="payf" hidden>
-      <div class="grid"><label class="f">払った人<select id="pf"></select></label><label class="f">日付<input type="date" id="pd"></label></div>
-      <label class="f">金額<input id="pm" class="num" inputmode="numeric"></label>
+      <div class="grid"><label class="f">日付<input type="date" id="pd"></label><label class="f">金額<input id="pm" class="num" inputmode="numeric"></label></div>
       <p class="hint" id="ph"></p>
       <button class="big">記録する</button><button type="button" class="ln" id="payx">やめる</button>
     </form>
@@ -123,7 +122,8 @@ dialog::backdrop{background:#0009}
     <div class="grid"><label class="f">持ち主の名前<input id="na"></label><label class="f">もう一人の名前<input id="nb"></label></div>
     <label class="f" style="margin-top:10px"><span id="shl"></span><input id="share" inputmode="numeric"></label>
     <p class="hint">共同負担の分をどう分けるかです。50なら折半です。変えると、すべての年の精算額が計算し直されます。</p>
-    <p class="hint" style="margin-top:32px">プログラムの版：2026年12月25日 第2版</p>
+    <p class="hint" style="margin-top:32px">プログラムの版：2026年12月25日 第3版</p>
+    <button class="ln" id="who" hidden></button>
   </section>
 </main>
 <div class="cap"><div><label><input type="file" id="file" accept="image/*" multiple><span id="cl">領収書を撮る・選ぶ</span></label><button id="man">手入力</button></div></div>
@@ -139,10 +139,10 @@ const num=v=>{const s=String(v??'').normalize('NFKC').replace(/[−ー―]/g,'-'
 const isDate=s=>{if(!/^\d{4}-\d\d-\d\d$/.test(s||''))return false;const d=new Date(s+'T00:00:00Z');return !isNaN(d)&&d.toISOString().slice(0,10)===s};
 const today=()=>{const d=new Date();return [d.getFullYear(),d.getMonth()+1,d.getDate()].map(x=>String(x).padStart(2,'0')).join('-')};
 
-const KEY="__KEY__",me="__ME__";
+const KEY="__KEY__";let me="__ME__";if(window.backend)me='a';   // me: このリンクの持ち主（a / b）
 let ready=false,loadFail='',rev='',mut=0,busyN=0;
 const photos={},texts={};let redo=false;
-let pays=[],snap={},pend={},fly={},busy={},conf={a:'持ち主',b:'相手',share:50};
+let whoDraw=()=>{};let pays=[],snap={},pend={},fly={},busy={},conf={a:'持ち主',b:'相手',share:50};
 let year=new Date().getFullYear(),month=0,filter='all',tab='list',openId=null,sending=0,armed=false;
 const active=new Set();   // この端末で読み取り中の領収書
 
@@ -266,14 +266,18 @@ function drawSum(live,total){
   const cs=Object.entries(c).filter(x=>x[1][0]).sort((a,b)=>b[1][0]-a[1][0]),mx=Math.max(1,...cs.map(x=>x[1][0]));
   const d=p.a-ba;
   const mine=pays.filter(x=>x.year===year).sort((a,b)=>b.date.localeCompare(a.date)||b.created-a.created),left=d-paidOf(year);
-  $('payopen').dataset.left=left;
+  const mineDue=me==='a'?-left:left,other=me==='a'?'b':'a';     // 自分が払う側のときだけ記録できる
+  $('payopen').dataset.left=mineDue;$('payopen').textContent=`${name(other)}に払ったことを記録`;
+  $('payopen').hidden=mineDue<=0||!$('payform').hidden;if(mineDue<=0)$('payform').hidden=true;
+  $('paywait').textContent=mineDue<0?`${name(other)}が払ったら、${name(other)}のiPhoneから記録してもらってください。記録できるのは、払った本人だけです。`:'';
   html($('settle'),`<h2 style="margin-top:8px">${year}年の精算</h2><div class="settle">${mine.length?`${left?'<small>残り</small>':''}${esc(oweText(left)||'すべて精算済みです')}<small>精算の総額　${esc(oweText(d)||'なし')}</small>`:esc(oweText(d)||'精算はありません')}</div>`);
-  html($('pays'),mine.length?`<h2>精算の記録</h2>${mine.map(x=>`<div class="pr"><span>${esc(oweText(x.from==='a'?-num(x.amount):num(x.amount)))}<small>${esc(x.date.replace(/-0?/g,'/'))}</small></span><button data-pd="${esc(x.id)}">取り消す</button></div>`).join('')}`:'');
+  html($('pays'),mine.length?`<h2>精算の記録</h2>${mine.map(x=>`<div class="pr"><span>${esc(oweText(x.from==='a'?-num(x.amount):num(x.amount)))}<small>${esc(x.date.replace(/-0?/g,'/'))}・${esc(name(x.from))}が記録</small></span>${x.from===me?`<button data-pd="${esc(x.id)}">取り消す</button>`:''}</div>`).join('')}`:'');
   $('stats').innerHTML=`<h2>払った額と負担</h2><div class="pay"><div>${esc(conf.a)}が払った分<b>${yen(p.a)}</b></div><div>${esc(conf.b)}が払った分<b>${yen(p.b)}</b></div><div>${esc(conf.a)}の負担<b>${yen(ba)}</b></div><div>${esc(conf.b)}の負担<b>${yen(total-ba)}</b></div></div>
   <p class="hint">負担は、共同の分を割合で分けたものに、その人だけの負担の品目を足した額です。</p>
   <h2>科目別</h2><div class="bars">${cs.map(([k,v])=>`<button data-c="${esc(k)}"><span><span>${esc(k)}</span><b>${yen(v[0])}</b></span><i style="width:${Math.max(0,v[0]/mx*100)}%"></i><small>${esc(conf.a)} ${yen(v[1])}・${esc(conf.b)} ${yen(v[0]-v[1])}</small></button>`).join('')||'<p class="hint">まだ集計するものがありません。</p>'}</div>
   <p class="hint">科目は農業所得の決算書でよく使う名前に合わせた、自動の仕分けです。「減価償却費」は買った金額をそのまま集計しているので、申告では耐用年数に分けた計算が別に必要です。</p>`;
   for(const [i,k] of [['na','a'],['nb','b'],['share','share']])if(document.activeElement!==$(i))$(i).value=conf[k];
+  whoDraw();
   $('shl').textContent=`共同負担のうち${conf.a}の割合（％）`}
 
 const opt=(l,v)=>l.map(([k,t])=>`<option value="${esc(k)}"${k===v?' selected':''}>${esc(t)}</option>`).join('');
@@ -336,6 +340,7 @@ document.addEventListener('click',e=>{const t=e.target.closest('[data-m],[data-f
   if(s.m!=null){month=+s.m===month?0:+s.m;tab='list';draw()}
   else if(s.f){filter=s.f;draw()}else if(s.o)show(s.o);else if(s.x)setOff(s.x,!row(s.x).off);
   else if(s.c){$('q').value=s.c;month=0;filter='all';tab='list';draw();scrollTo(0,0)}});
+if(window.backend){const w=()=>{$('who').textContent=`お試し：いま「${name(me)}」として操作中（押すと切り替え）`};$('who').hidden=false;$('who').onclick=()=>{me=me==='a'?'b':'a';$('payform').hidden=true;draw();scrollTo(0,0)};whoDraw=w}
 $('t-list').onclick=()=>{tab='list';draw()};$('t-sum').onclick=()=>{tab='sum';draw()};
 $('yp').onclick=()=>{year--;month=0;payShow(false);draw()};$('yn').onclick=()=>{year++;month=0;payShow(false);draw()};
 $('q').oninput=draw;
@@ -344,15 +349,15 @@ for(const [i,k] of [['na','a'],['nb','b'],['share','share']])$(i).onchange=()=>{
   const v=k==='share'?Math.min(100,Math.max(0,num($(i).value))):$(i).value.trim().slice(0,20);if(v==='')return draw();conf={...conf,[k]:v};draw();
   const c={...conf};sq=sq.then(()=>save('conf',c)).catch(()=>toast('設定を保存できませんでした。'))};
 /* 精算の記録 */
-const payShow=on=>{$('payform').hidden=!on;$('payopen').hidden=on};
-$('payopen').onclick=()=>{if(!can())return;const l=+$('payopen').dataset.left||0;
-  $('pf').innerHTML=opt([['a',conf.a],['b',conf.b]],l<0?'a':'b');$('pd').value=today();$('pm').value=l?Math.abs(l).toLocaleString('ja-JP'):'';
-  $('ph').textContent=`${year}年分の精算として記録します。一部だけ払ったときは、金額を直してください。`;$('payform').dataset.y=year;payShow(true)};
+const payShow=on=>{$('payform').hidden=!on;draw()};
+$('payopen').onclick=()=>{if(!can())return;$('pd').value=today();$('pm').value=num($('payopen').dataset.left).toLocaleString('ja-JP');
+  $('ph').textContent=`${name(me)}から${name(me==='a'?'b':'a')}へ、${year}年分の精算として記録します。一部だけ払ったときは、金額を直してください。`;$('payform').dataset.y=year;payShow(true)};
 $('payx').onclick=()=>payShow(false);
 const payAdd=async p=>{const x=await save('payAdd',p);if(!pays.some(y=>y.id===x.id))pays=[...pays,x];draw()};
 const payDel=async id=>{await save('payDel',{id});pays=pays.filter(x=>x.id!==id);draw()};
-$('payform').onsubmit=async e=>{e.preventDefault();const p={year:+$('payform').dataset.y,date:$('pd').value,from:$('pf').value,amount:num($('pm').value)};
+$('payform').onsubmit=async e=>{e.preventDefault();const p={year:+$('payform').dataset.y,date:$('pd').value,from:me,amount:num($('pm').value)};
   if(!isDate(p.date)||p.amount<=0)return toast('日付と、1円以上の金額を入れてください。');
+  if(p.amount>num($('payopen').dataset.left))return toast(`残りの ${yen(num($('payopen').dataset.left))} より多くは記録できません。`);
   const b=e.submitter||$('payform').querySelector('.big');b.disabled=true;
   try{await payAdd(p);payShow(false);toast('精算を記録しました')}catch{toast('記録できませんでした。通信を確認して、もう一度お試しください。')}b.disabled=false};
 $('pays').onclick=async e=>{const b=e.target.closest('[data-pd]');if(!b)return;const x=pays.find(p=>p.id===b.dataset.pd);if(!x)return;b.disabled=true;
