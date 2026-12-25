@@ -4,7 +4,7 @@
  * 最初に setup を1回実行してください。手順は README を見てください。
  */
 const CATS = ['種苗費', '肥料費', '農薬・衛生費', '諸材料費', '農具費', '修繕費', '動力光熱費', '作業用衣料費', '荷造運賃手数料', '雇人費', '地代・賃借料', '土地改良費', '農業共済掛金', '租税公課', '減価償却費', '利子割引料', '雑費'];
-const DATA = 'データ（さわらない）';
+const DATA = 'データ（さわらない）', PAYS = '精算データ（さわらない）';
 
 /* ===== 最初に1回だけ実行する ===== */
 function setup() {
@@ -61,7 +61,7 @@ function whoIs_(k) {
 function api(k, op, arg) {
   const me = whoIs_(k);
   if (!me) throw new Error('NOAUTH');
-  const fn = { list: opList_, add: opAdd_, read: opRead_, patch: opPatch_, del: opDel_, conf: opConf_, photo: opPhoto_, ledger: opLedger_, text: opText_ };
+  const fn = { list: opList_, add: opAdd_, read: opRead_, patch: opPatch_, del: opDel_, conf: opConf_, photo: opPhoto_, ledger: opLedger_, text: opText_, payAdd: opPayAdd_, payDel: opPayDel_ };
   if (!Object.prototype.hasOwnProperty.call(fn, op)) throw new Error('NOOP');
   return JSON.stringify(fn[op](arg || {}, me));
 }
@@ -73,8 +73,9 @@ function locked_(f) {
   const l = LockService.getScriptLock(); l.waitLock(25000);
   try { const r = f(); SpreadsheetApp.flush(); PropertiesService.getScriptProperties().setProperty('rev', String(Number(prop_('rev')) + 1)); return r; } finally { l.releaseLock(); }
 }
-function allRows_() {
-  const s = book_().getSheetByName(DATA), n = s.getLastRow();
+function allRows_(name) {
+  const s = book_().getSheetByName(name || DATA); if (!s) return [];
+  const n = s.getLastRow();
   if (n < 2) return [];
   return s.getRange(2, 1, n - 1, 2).getValues().map((v, i) => { try { return { at: i + 2, id: String(v[0]), r: JSON.parse(v[1]) }; } catch (e) { return null; } }).filter(Boolean);
 }
@@ -106,7 +107,22 @@ function opText_(a) { return { text: find_(String(a.id)).r.text || '' }; }
 function opList_(a) {
   const rev = prop_('rev');
   if (a.rev === rev) return { same: true };
-  return { rev: rev, conf: JSON.parse(prop_('conf')), rows: allRows_().map(x => show_(x.id, x.r)) };
+  return { rev: rev, conf: JSON.parse(prop_('conf')), rows: allRows_().map(x => show_(x.id, x.r)), pays: allRows_(PAYS).map(x => Object.assign(x.r, { id: x.id })) };
+}
+/* 二人の間で実際に払ったお金の記録。year は何年分の精算か（翌年1月に払っても前の年の分にできる） */
+function opPayAdd_(a) {
+  const p = { year: Math.round(Number(a.year)), date: validDate_(a.date) ? a.date : '', from: a.from === 'a' ? 'a' : 'b', amount: Math.round(Number(a.amount)), created: Date.now() };
+  if (!(p.year > 2000 && p.year < 2100) || !p.date || !(p.amount > 0 && p.amount < 1e9)) throw new Error('BADPAY');
+  const id = Utilities.getUuid();
+  return locked_(() => {
+    const ss = book_(); let s = ss.getSheetByName(PAYS);
+    if (!s) { s = ss.insertSheet(PAYS); s.getRange(1, 1, 1, 2).setValues([['id', '内容']]); }
+    s.getRange(s.getLastRow() + 1, 1, 1, 2).setValues([[id, JSON.stringify(p)]]);
+    return Object.assign({ id: id }, p);
+  });
+}
+function opPayDel_(a) {
+  return locked_(() => { const x = allRows_(PAYS).find(x => x.id === String(a.id)); if (x) book_().getSheetByName(PAYS).deleteRow(x.at); return {}; });
 }
 function opAdd_(a, me) {
   const id = Utilities.getUuid(); let photo = '';
@@ -328,12 +344,13 @@ function parseReceipt_(text, past, now) {
 /* ---- 1年分をスプレッドシートの表に書き出す ---- */
 function opLedger_(a) {
   const y = Number(a.year); if (!(y > 2000 && y < 2100)) throw new Error('BADYEAR');
-  const c = JSON.parse(prop_('conf')), nm = { a: c.a, b: c.b, both: '共同' }, rows = [], cat = {};
+  const c = JSON.parse(prop_('conf')), nm = { a: c.a, b: c.b, both: '共同' }, rows = [], cat = {}; let owe = 0;
   const txt = s => { s = String(s || ''); return /^[=+\-@']/.test(s) ? "'" + s : s; };
   allRows_().map(x => x.r).filter(r => !r.off && r.status !== 'reading' && String(r.date || '').slice(0, 4) === String(y)).sort((p, q) => p.date < q.date ? -1 : p.date > q.date ? 1 : 0)
     .forEach(r => (r.items || []).filter(i => !i.off && !(i.rest && !i.amount)).forEach(i => {
       const n = Number(i.amount) || 0, pa = i.who === 'a' ? n : i.who === 'b' ? 0 : Math.round(n * c.share / 100);
       rows.push([r.date, txt(r.store), i.cat, txt(i.name), n, txt(nm[r.payer]), txt(nm[i.who] || '共同'), pa, n - pa, txt(r.memo)]);
+      owe += r.payer === 'b' ? -pa : n - pa;
       const k = cat[i.cat] = cat[i.cat] || [0, 0, 0]; k[0] += n; k[1] += pa; k[2] += n - pa;
     }));
   locked_(() => {
@@ -341,6 +358,9 @@ function opLedger_(a) {
     fill(y + '年 明細', ['日付', '支払先', '科目', '品目', '金額（税込）', '払った人', '負担', txt(c.a + 'の負担'), txt(c.b + 'の負担'), 'メモ'], rows);
     const cs = CATS.filter(k => cat[k]).map(k => [k].concat(cat[k])), sum = [1, 2, 3].map(j => cs.reduce((s, r) => s + r[j], 0));
     fill(y + '年 科目別', ['科目', '合計', txt(c.a + 'の負担'), txt(c.b + 'の負担')], cs.concat([['合計'].concat(sum)]));
+    const ps = allRows_(PAYS).map(x => x.r).filter(p => p.year === y).sort((p, q) => p.date < q.date ? -1 : 1), paid = ps.reduce((s, p) => s + (p.from === 'a' ? -p.amount : p.amount), 0);
+    const way = d => d ? txt((d > 0 ? c.b : c.a) + 'から' + (d > 0 ? c.a : c.b) + 'へ') : 'なし';
+    fill(y + '年 精算', ['日付', '内容', '金額'], ps.map(p => [p.date, way(p.from === 'a' ? -1 : 1), p.amount]).concat([['', '精算の総額：' + way(owe), Math.abs(owe)], ['', '残り：' + way(owe - paid), Math.abs(owe - paid)]]));
   });
   return { n: rows.length };
 }

@@ -4,7 +4,7 @@
  * 最初に setup を1回実行してください。手順は README を見てください。
  */
 const CATS = ['種苗費', '肥料費', '農薬・衛生費', '諸材料費', '農具費', '修繕費', '動力光熱費', '作業用衣料費', '荷造運賃手数料', '雇人費', '地代・賃借料', '土地改良費', '農業共済掛金', '租税公課', '減価償却費', '利子割引料', '雑費'];
-const DATA = 'データ（さわらない）';
+const DATA = 'データ（さわらない）', PAYS = '精算データ（さわらない）';
 
 /* ===== 最初に1回だけ実行する ===== */
 function setup() {
@@ -61,7 +61,7 @@ function whoIs_(k) {
 function api(k, op, arg) {
   const me = whoIs_(k);
   if (!me) throw new Error('NOAUTH');
-  const fn = { list: opList_, add: opAdd_, read: opRead_, patch: opPatch_, del: opDel_, conf: opConf_, photo: opPhoto_, ledger: opLedger_, text: opText_ };
+  const fn = { list: opList_, add: opAdd_, read: opRead_, patch: opPatch_, del: opDel_, conf: opConf_, photo: opPhoto_, ledger: opLedger_, text: opText_, payAdd: opPayAdd_, payDel: opPayDel_ };
   if (!Object.prototype.hasOwnProperty.call(fn, op)) throw new Error('NOOP');
   return JSON.stringify(fn[op](arg || {}, me));
 }
@@ -73,8 +73,9 @@ function locked_(f) {
   const l = LockService.getScriptLock(); l.waitLock(25000);
   try { const r = f(); SpreadsheetApp.flush(); PropertiesService.getScriptProperties().setProperty('rev', String(Number(prop_('rev')) + 1)); return r; } finally { l.releaseLock(); }
 }
-function allRows_() {
-  const s = book_().getSheetByName(DATA), n = s.getLastRow();
+function allRows_(name) {
+  const s = book_().getSheetByName(name || DATA); if (!s) return [];
+  const n = s.getLastRow();
   if (n < 2) return [];
   return s.getRange(2, 1, n - 1, 2).getValues().map((v, i) => { try { return { at: i + 2, id: String(v[0]), r: JSON.parse(v[1]) }; } catch (e) { return null; } }).filter(Boolean);
 }
@@ -106,7 +107,22 @@ function opText_(a) { return { text: find_(String(a.id)).r.text || '' }; }
 function opList_(a) {
   const rev = prop_('rev');
   if (a.rev === rev) return { same: true };
-  return { rev: rev, conf: JSON.parse(prop_('conf')), rows: allRows_().map(x => show_(x.id, x.r)) };
+  return { rev: rev, conf: JSON.parse(prop_('conf')), rows: allRows_().map(x => show_(x.id, x.r)), pays: allRows_(PAYS).map(x => Object.assign(x.r, { id: x.id })) };
+}
+/* 二人の間で実際に払ったお金の記録。year は何年分の精算か（翌年1月に払っても前の年の分にできる） */
+function opPayAdd_(a) {
+  const p = { year: Math.round(Number(a.year)), date: validDate_(a.date) ? a.date : '', from: a.from === 'a' ? 'a' : 'b', amount: Math.round(Number(a.amount)), created: Date.now() };
+  if (!(p.year > 2000 && p.year < 2100) || !p.date || !(p.amount > 0 && p.amount < 1e9)) throw new Error('BADPAY');
+  const id = Utilities.getUuid();
+  return locked_(() => {
+    const ss = book_(); let s = ss.getSheetByName(PAYS);
+    if (!s) { s = ss.insertSheet(PAYS); s.getRange(1, 1, 1, 2).setValues([['id', '内容']]); }
+    s.getRange(s.getLastRow() + 1, 1, 1, 2).setValues([[id, JSON.stringify(p)]]);
+    return Object.assign({ id: id }, p);
+  });
+}
+function opPayDel_(a) {
+  return locked_(() => { const x = allRows_(PAYS).find(x => x.id === String(a.id)); if (x) book_().getSheetByName(PAYS).deleteRow(x.at); return {}; });
 }
 function opAdd_(a, me) {
   const id = Utilities.getUuid(); let photo = '';
@@ -328,12 +344,13 @@ function parseReceipt_(text, past, now) {
 /* ---- 1年分をスプレッドシートの表に書き出す ---- */
 function opLedger_(a) {
   const y = Number(a.year); if (!(y > 2000 && y < 2100)) throw new Error('BADYEAR');
-  const c = JSON.parse(prop_('conf')), nm = { a: c.a, b: c.b, both: '共同' }, rows = [], cat = {};
+  const c = JSON.parse(prop_('conf')), nm = { a: c.a, b: c.b, both: '共同' }, rows = [], cat = {}; let owe = 0;
   const txt = s => { s = String(s || ''); return /^[=+\-@']/.test(s) ? "'" + s : s; };
   allRows_().map(x => x.r).filter(r => !r.off && r.status !== 'reading' && String(r.date || '').slice(0, 4) === String(y)).sort((p, q) => p.date < q.date ? -1 : p.date > q.date ? 1 : 0)
     .forEach(r => (r.items || []).filter(i => !i.off && !(i.rest && !i.amount)).forEach(i => {
       const n = Number(i.amount) || 0, pa = i.who === 'a' ? n : i.who === 'b' ? 0 : Math.round(n * c.share / 100);
       rows.push([r.date, txt(r.store), i.cat, txt(i.name), n, txt(nm[r.payer]), txt(nm[i.who] || '共同'), pa, n - pa, txt(r.memo)]);
+      owe += r.payer === 'b' ? -pa : n - pa;
       const k = cat[i.cat] = cat[i.cat] || [0, 0, 0]; k[0] += n; k[1] += pa; k[2] += n - pa;
     }));
   locked_(() => {
@@ -341,6 +358,9 @@ function opLedger_(a) {
     fill(y + '年 明細', ['日付', '支払先', '科目', '品目', '金額（税込）', '払った人', '負担', txt(c.a + 'の負担'), txt(c.b + 'の負担'), 'メモ'], rows);
     const cs = CATS.filter(k => cat[k]).map(k => [k].concat(cat[k])), sum = [1, 2, 3].map(j => cs.reduce((s, r) => s + r[j], 0));
     fill(y + '年 科目別', ['科目', '合計', txt(c.a + 'の負担'), txt(c.b + 'の負担')], cs.concat([['合計'].concat(sum)]));
+    const ps = allRows_(PAYS).map(x => x.r).filter(p => p.year === y).sort((p, q) => p.date < q.date ? -1 : 1), paid = ps.reduce((s, p) => s + (p.from === 'a' ? -p.amount : p.amount), 0);
+    const way = d => d ? txt((d > 0 ? c.b : c.a) + 'から' + (d > 0 ? c.a : c.b) + 'へ') : 'なし';
+    fill(y + '年 精算', ['日付', '内容', '金額'], ps.map(p => [p.date, way(p.from === 'a' ? -1 : 1), p.amount]).concat([['', '精算の総額：' + way(owe), Math.abs(owe)], ['', '残り：' + way(owe - paid), Math.abs(owe - paid)]]));
   });
   return { n: rows.length };
 }
@@ -379,6 +399,9 @@ function pageHtml_() {
     "#now{font-weight:700;font-size:18px;line-height:1.4;margin-top:4px}",
     ".ow{grid-column:1/-1;font-size:15px;font-weight:700;color:var(--act)}.ow:empty{display:none}.mt.ow{font-size:14px}",
     ".pays{background:var(--ho);color:var(--hoink);padding:12px 14px;border-radius:12px;font-weight:700;font-size:18px;line-height:1.4}.pays small{display:block;font-size:14px;font-weight:500}",
+    ".payf{display:grid;gap:10px;background:var(--soft);padding:14px;border-radius:12px}.payf .hint{margin:0}.payf .ln{background:var(--bg)}",
+    ".settle small{display:block;font-size:15px;font-weight:500}",
+    ".pr{display:flex;justify-content:space-between;align-items:center;gap:8px;border-bottom:1px solid var(--line)}.pr span{padding:10px 0}.pr small{display:block;font-size:14px;color:var(--sub)}.pr button{color:var(--red);font-size:14px;padding:0 0 0 12px;flex:none}",
     "#months{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:3px;margin-top:10px}",
     "#months button{padding:0;border-radius:0;display:flex;flex-direction:column;justify-content:flex-end;height:112px;font-size:13px}",
     "#months i{display:block;background:var(--bar);border-radius:3px 3px 0 0}",
@@ -453,10 +476,19 @@ function pageHtml_() {
     "    <div id=\"list\"></div>",
     "  </section>",
     "  <section id=\"v-sum\" hidden>",
+    "    <div id=\"settle\"></div>",
+    "    <button class=\"big\" id=\"payopen\">精算したお金を記録</button>",
+    "    <form id=\"payform\" class=\"payf\" hidden>",
+    "      <div class=\"grid\"><label class=\"f\">払った人<select id=\"pf\"></select></label><label class=\"f\">日付<input type=\"date\" id=\"pd\"></label></div>",
+    "      <label class=\"f\">金額<input id=\"pm\" class=\"num\" inputmode=\"numeric\"></label>",
+    "      <p class=\"hint\" id=\"ph\"></p>",
+    "      <button class=\"big\">記録する</button><button type=\"button\" class=\"ln\" id=\"payx\">やめる</button>",
+    "    </form>",
+    "    <div id=\"pays\"></div>",
     "    <div id=\"stats\"></div>",
     "    <h2>書き出し</h2>",
     "    <button class=\"ln\" id=\"csv\">この年の表をスプレッドシートに作る</button>",
-    "    <p class=\"hint\">持ち主のGoogleスプレッドシート「田んぼの諸経費帳」に、明細と科目別の表を作り直します。二人それぞれの負担額も入ります。除外したものと日付のないものは入りません。</p>",
+    "    <p class=\"hint\">持ち主のGoogleスプレッドシート「田んぼの諸経費帳」に、明細・科目別・精算の表を作り直します。二人それぞれの負担額も入ります。除外したものと日付のないものは入りません。</p>",
     "    <h2>二人の設定</h2>",
     "    <div class=\"grid\"><label class=\"f\">持ち主の名前<input id=\"na\"></label><label class=\"f\">もう一人の名前<input id=\"nb\"></label></div>",
     "    <label class=\"f\" style=\"margin-top:10px\"><span id=\"shl\"></span><input id=\"share\" inputmode=\"numeric\"></label>",
@@ -479,7 +511,7 @@ function pageHtml_() {
     "const KEY=\"__KEY__\",me=\"__ME__\";",
     "let ready=false,loadFail='',rev='',mut=0,busyN=0;",
     "const photos={},texts={};let redo=false;",
-    "let snap={},pend={},fly={},busy={},conf={a:'持ち主',b:'相手',share:50};",
+    "let pays=[],snap={},pend={},fly={},busy={},conf={a:'持ち主',b:'相手',share:50};",
     "let year=new Date().getFullYear(),month=0,filter='all',tab='list',openId=null,sending=0,armed=false;",
     "const active=new Set();   // この端末で読み取り中の領収書",
     "",
@@ -495,6 +527,7 @@ function pageHtml_() {
     "const owe=(r,i)=>r.off||i.off?0:r.payer==='b'?-half(i):num(i.amount)-half(i);",
     "const oweAll=r=>items(r).reduce((s,i)=>s+owe(r,i),0);",
     "const oweText=d=>d?`${d>0?conf.b:conf.a}から${d>0?conf.a:conf.b}へ ${yen(Math.abs(d))}`:'';",
+    "const paidOf=y=>pays.filter(p=>p.year===y).reduce((s,p)=>s+(p.from==='a'?-1:1)*num(p.amount),0);   // すでに払った分（b→a がプラス）",
     "const whoName=w=>w==='a'?conf.a:w==='b'?conf.b:'共同';",
     "const api=(op,arg)=>window.backend?window.backend(op,arg):new Promise((ok,ng)=>{const g=window.google?.script?.run;if(!g)return ng(new Error('NOGAS'));",
     "  g.withSuccessHandler(s=>ok(JSON.parse(s))).withFailureHandler(ng).api(KEY,op,arg||{})});",
@@ -571,7 +604,8 @@ function pageHtml_() {
     "  const n=live.filter(r=>r.status!=='reading').length;",
     "  const own={both:0,a:0,b:0};live.forEach(r=>items(r).forEach(i=>i.off||(own[i.who==='a'||i.who==='b'?i.who:'both']+=num(i.amount))));",
     "  $('sub').textContent=ready?`1月〜12月　${n}件${own.a||own.b?`　共同${yen(own.both)}・${conf.a}だけ${yen(own.a)}・${conf.b}だけ${yen(own.b)}`:''}`:loadFail?'':'読み込んでいます…';",
-    "  const yd=live.reduce((s,r)=>s+oweAll(r),0);$('now').textContent=yd?'精算　'+oweText(yd):live.length?'精算　支払いなし':'';",
+    "  const yd=live.reduce((s,r)=>s+oweAll(r),0);rest=yd-paidOf(year),any=pays.some(p=>p.year===year);",
+    "  $('now').textContent=rest?(any?'残りの精算　':'精算　')+oweText(rest):any?'精算はすべて済みました':live.length?'精算　支払いなし':'';",
     "  const ms=Array(13).fill(0);live.forEach(r=>ms[monOf(r)]+=net(r));const mx=Math.max(1,...ms.slice(1));",
     "  html($('months'),ms.slice(1).map((v,i)=>`<button data-m=\"${i+1}\" aria-pressed=\"${month===i+1}\" aria-label=\"${i+1}月 ${yen(v)}\"><i style=\"height:${v>0?Math.max(3,Math.round(v/mx*80)):0}px\"></i><span>${i+1}</span></button>`).join(''));",
     "  for(const t of ['list','sum']){$('t-'+t).setAttribute('aria-selected',tab===t);$('v-'+t).hidden=tab!==t}",
@@ -600,8 +634,11 @@ function pageHtml_() {
     "  for(const r of live){p[r.payer==='b'?'b':'a']+=net(r);for(const i of items(r))if(!i.off){const k=c[i.cat]=c[i.cat]||[0,0],h=half(i);k[0]+=num(i.amount);k[1]+=h;ba+=h}}",
     "  const cs=Object.entries(c).filter(x=>x[1][0]).sort((a,b)=>b[1][0]-a[1][0]),mx=Math.max(1,...cs.map(x=>x[1][0]));",
     "  const d=p.a-ba;",
-    "  $('stats').innerHTML=`<h2 style=\"margin-top:8px\">${year}年の精算</h2><div class=\"settle\">${esc(oweText(d)||'精算はありません')}</div>",
-    "  <div class=\"pay\"><div>${esc(conf.a)}が払った分<b>${yen(p.a)}</b></div><div>${esc(conf.b)}が払った分<b>${yen(p.b)}</b></div><div>${esc(conf.a)}の負担<b>${yen(ba)}</b></div><div>${esc(conf.b)}の負担<b>${yen(total-ba)}</b></div></div>",
+    "  const mine=pays.filter(x=>x.year===year).sort((a,b)=>b.date.localeCompare(a.date)||b.created-a.created),left=d-paidOf(year);",
+    "  $('payopen').dataset.left=left;",
+    "  html($('settle'),`<h2 style=\"margin-top:8px\">${year}年の精算</h2><div class=\"settle\">${mine.length?`${left?'<small>残り</small>':''}${esc(oweText(left)||'すべて精算済みです')}<small>精算の総額　${esc(oweText(d)||'なし')}</small>`:esc(oweText(d)||'精算はありません')}</div>`);",
+    "  html($('pays'),mine.length?`<h2>精算の記録</h2>${mine.map(x=>`<div class=\"pr\"><span>${esc(oweText(x.from==='a'?-num(x.amount):num(x.amount)))}<small>${esc(x.date.replace(/-0?/g,'/'))}</small></span><button data-pd=\"${esc(x.id)}\">取り消す</button></div>`).join('')}`:'');",
+    "  $('stats').innerHTML=`<h2>払った額と負担</h2><div class=\"pay\"><div>${esc(conf.a)}が払った分<b>${yen(p.a)}</b></div><div>${esc(conf.b)}が払った分<b>${yen(p.b)}</b></div><div>${esc(conf.a)}の負担<b>${yen(ba)}</b></div><div>${esc(conf.b)}の負担<b>${yen(total-ba)}</b></div></div>",
     "  <p class=\"hint\">負担は、共同の分を割合で分けたものに、その人だけの負担の品目を足した額です。</p>",
     "  <h2>科目別</h2><div class=\"bars\">${cs.map(([k,v])=>`<button data-c=\"${esc(k)}\"><span><span>${esc(k)}</span><b>${yen(v[0])}</b></span><i style=\"width:${Math.max(0,v[0]/mx*100)}%\"></i><small>${esc(conf.a)} ${yen(v[1])}・${esc(conf.b)} ${yen(v[0]-v[1])}</small></button>`).join('')||'<p class=\"hint\">まだ集計するものがありません。</p>'}</div>",
     "  <p class=\"hint\">科目は農業所得の決算書でよく使う名前に合わせた、自動の仕分けです。「減価償却費」は買った金額をそのまま集計しているので、申告では耐用年数に分けた計算が別に必要です。</p>`;",
@@ -669,12 +706,27 @@ function pageHtml_() {
     "  else if(s.f){filter=s.f;draw()}else if(s.o)show(s.o);else if(s.x)setOff(s.x,!row(s.x).off);",
     "  else if(s.c){$('q').value=s.c;month=0;filter='all';tab='list';draw();scrollTo(0,0)}});",
     "$('t-list').onclick=()=>{tab='list';draw()};$('t-sum').onclick=()=>{tab='sum';draw()};",
-    "$('yp').onclick=()=>{year--;month=0;draw()};$('yn').onclick=()=>{year++;month=0;draw()};",
+    "$('yp').onclick=()=>{year--;month=0;payShow(false);draw()};$('yn').onclick=()=>{year++;month=0;payShow(false);draw()};",
     "$('q').oninput=draw;",
     "let sq=Promise.resolve();",
     "for(const [i,k] of [['na','a'],['nb','b'],['share','share']])$(i).onchange=()=>{if(!can())return draw();",
     "  const v=k==='share'?Math.min(100,Math.max(0,num($(i).value))):$(i).value.trim().slice(0,20);if(v==='')return draw();conf={...conf,[k]:v};draw();",
     "  const c={...conf};sq=sq.then(()=>save('conf',c)).catch(()=>toast('設定を保存できませんでした。'))};",
+    "/* 精算の記録 */",
+    "const payShow=on=>{$('payform').hidden=!on;$('payopen').hidden=on};",
+    "$('payopen').onclick=()=>{if(!can())return;const l=+$('payopen').dataset.left||0;",
+    "  $('pf').innerHTML=opt([['a',conf.a],['b',conf.b]],l<0?'a':'b');$('pd').value=today();$('pm').value=l?Math.abs(l).toLocaleString('ja-JP'):'';",
+    "  $('ph').textContent=`${year}年分の精算として記録します。一部だけ払ったときは、金額を直してください。`;$('payform').dataset.y=year;payShow(true)};",
+    "$('payx').onclick=()=>payShow(false);",
+    "const payAdd=async p=>{const x=await save('payAdd',p);if(!pays.some(y=>y.id===x.id))pays=[...pays,x];draw()};",
+    "const payDel=async id=>{await save('payDel',{id});pays=pays.filter(x=>x.id!==id);draw()};",
+    "$('payform').onsubmit=async e=>{e.preventDefault();const p={year:+$('payform').dataset.y,date:$('pd').value,from:$('pf').value,amount:num($('pm').value)};",
+    "  if(!isDate(p.date)||p.amount<=0)return toast('日付と、1円以上の金額を入れてください。');",
+    "  const b=e.submitter||$('payform').querySelector('.big');b.disabled=true;",
+    "  try{await payAdd(p);payShow(false);toast('精算を記録しました')}catch{toast('記録できませんでした。通信を確認して、もう一度お試しください。')}b.disabled=false};",
+    "$('pays').onclick=async e=>{const b=e.target.closest('[data-pd]');if(!b)return;const x=pays.find(p=>p.id===b.dataset.pd);if(!x)return;b.disabled=true;",
+    "  try{await payDel(x.id);toast('精算の記録を取り消しました',()=>payAdd({year:x.year,date:x.date,from:x.from,amount:x.amount}).catch(()=>toast('戻せませんでした。')))}catch{b.disabled=false;toast('取り消せませんでした。')}};",
+    "",
     "const CSV=window.backend?'この年の明細をCSVで保存':'この年の表をスプレッドシートに作る';",
     "if(window.backend){$('csv').textContent=CSV;$('csv').nextElementSibling.textContent='二人それぞれの負担額も入ります。除外したものと日付のないものは入りません。'}",
     "$('csv').onclick=async()=>{if(!can())return;const b=$('csv');b.disabled=true;b.textContent='作っています…';",
@@ -686,7 +738,7 @@ function pageHtml_() {
     "  clearTimeout(pt);const m=mut;let next=30000;",
     "  try{const x=await api('list',{rev});",
     "    if(m!==mut||busyN)next=2500;",
-    "    else{if(!x.same){rev=x.rev;conf=x.conf;snap=Object.fromEntries(x.rows.map(r=>[r.id,r]))}ready=true;loadFail='';draw()}}",
+    "    else{if(!x.same){rev=x.rev;conf=x.conf;pays=x.pays||[];snap=Object.fromEntries(x.rows.map(r=>[r.id,r]))}ready=true;loadFail='';draw()}}",
     "  catch(e){loadFail=/NOAUTH/.test(e?.message)?'このリンクは使えなくなりました。新しいリンクで開いてください。':'データにつながりません。通信状況を確認してください。つながると自動で表示されます。';draw()}",
     "  if(!document.hidden)pt=setTimeout(poll,next)}",
     "document.addEventListener('visibilitychange',()=>document.hidden?clearTimeout(pt):poll());",

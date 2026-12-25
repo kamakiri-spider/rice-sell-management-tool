@@ -56,8 +56,10 @@ function tidy(x,past){
 const ERR={not_granted:'Claudeの利用が許可されていないため、読み取れませんでした。',sampling_disabled:'このアカウントでは読み取りを使えません。',images_unavailable:'この画面では写真の読み取りを使えません。',rate_limited:'Claudeの利用上限のため、読み取れませんでした。時間をおいてもう一度お試しください。',session_expired:'ログインが切れています。ログインし直してください。'};
 
 const ops={
-  async list(){const d=await db(),[q,c]=await Promise.all([d.collection('receipts').get(),d.doc('meta/settings').get()]),v=c.exists?c.data():{};
-    return {rev:'',conf:{a:String(v.a||'持ち主'),b:String(v.b||'相手'),share:Number.isFinite(v.share)?v.share:50},rows:q.docs.map(x=>({...x.data(),id:x.id}))}},
+  async list(){const d=await db(),[q,ps,c]=await Promise.all([d.collection('receipts').get(),d.collection('pays').get(),d.doc('meta/settings').get()]),v=c.exists?c.data():{};
+    return {rev:'',conf:{a:String(v.a||'持ち主'),b:String(v.b||'相手'),share:Number.isFinite(v.share)?v.share:50},rows:q.docs.map(x=>({...x.data(),id:x.id})),pays:ps.docs.map(x=>({...x.data(),id:x.id}))}},
+  async payAdd(p){const id=crypto.randomUUID(),v={year:p.year,date:p.date,from:p.from==='a'?'a':'b',amount:p.amount,created:Date.now()};await (await db()).doc('pays/'+id).set(v);return {...v,id}},
+  async payDel({id}){await (await db()).doc('pays/'+id).delete();return {}},
   async add({photo,data}){const id=crypto.randomUUID();let pid='';
     if(photo){const s=atob(photo),u=new Uint8Array(s.length);for(let i=0;i<s.length;i++)u[i]=s.charCodeAt(i);
       const b=new Blob([u],{type:'image/jpeg'}),as=await cap('assets');if(!as)throw new Error('NOASSETS');pid=(await as.upload(b)).id;blobs[id]=b}
