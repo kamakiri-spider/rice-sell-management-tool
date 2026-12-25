@@ -391,3 +391,6 @@ input[type=range] { padding: 0; accent-color: var(--primary); }
 @media (prefers-color-scheme: dark) { .s-donation { color: #f48fb1; } }
 .donation-total { color: #b0306a !important; }
 @media (prefers-color-scheme: dark) { .donation-total { color: #f48fb1 !important; } }
+
+.box-stock-row > span { font-size: 15px; }
+.nw { white-space: nowrap; display: inline-block; margin-right: .4em; }

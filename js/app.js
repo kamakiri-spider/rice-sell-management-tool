@@ -5,7 +5,7 @@ import {
 import { Vault, eraseAll } from './vault.js';
 
 // アプリの版。更新のたびに sw.js の CACHE と一緒に上げます
-const APP_VERSION = '37';
+const APP_VERSION = '38';
 
 // ---------- ユーティリティ ----------
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -73,7 +73,7 @@ function defaultData() {
       backupLast: null, // { slot, at } 前回書き出したバックアップ
       receiptThanks: DEFAULT_THANKS,
       receiptPaper: 'a4', // 'a4'＝A4用紙にA5の大きさ（切り取り線） / 'a5'＝A5用紙
-      boxStock: { 5: 0, 10: 0, 20: 0, 30: 0 }, // 手元にある箱の数（梱包済みにすると使った分を減らす）
+      boxStock: { 5: 0, 10: 0, 20: 0, 30: 0, '30m': 0 }, // 手元にある箱の数（30＝30kg袋用、30m＝10kg×3袋用。梱包済みにすると使った分を減らす）
       bagStock: { 5: 0, 10: 0, 30: 0 }, // 手元にある袋の数（精米・玄米共通。梱包済みにすると使った分を減らす）
       greeting: DEFAULT_GREETING,
       polishedNote: DEFAULT_POLISHED_NOTE,
@@ -547,15 +547,28 @@ function renderReportBody() {
 
 // その受注で使う箱（佐川のサイズ → 5/10/20/30kg の箱）。送料の計算と同じ詰め方。手渡しは箱なしで null
 // 都道府県が未定のときは熊本県の運賃で詰め方を決める（箱の選び方はどの地域でもほぼ同じ）
+// 30kgの箱は2種類：30kg袋1つ用（'30'）と、10kg×3袋など小さい袋をまとめる用（'30m'）
 const boxKg = (size) => BOXES.find((b) => b.size === size)?.kg;
+const BOX_KEYS = ['5', '10', '20', '30', '30m'];
+const boxLabel = (key) => ({ '30': '30kg箱（30kg袋用）', '30m': '30kg箱（10kg×3袋用）' }[String(key)] || `${key}kg箱`);
 function boxesOf(o) {
   if (isHand(o)) return null;
   const c = customerById(o.customerId) || {};
   const detail = shippingDetail(o.items, regionOf(c.prefecture) ? c.prefecture : '熊本県', o.combine !== false);
   if (!detail || detail.error) return null;
-  return detail.lines.map((l) => ({ kg: boxKg(l.box), count: l.count, desc: l.desc }));
+  // 同じ箱でも中身で分ける（30kgの箱は、30kg袋1つなら袋用、それ以外はまとめる用）
+  const list = [];
+  for (const l of detail.lines) {
+    const kg = boxKg(l.box);
+    const key = kg === 30 ? (l.desc === '30kg×1' ? '30' : '30m') : String(kg);
+    const same = list.find((b) => b.kg === key && b.desc === l.desc);
+    if (same) same.count += l.count; else list.push({ kg: key, count: l.count, desc: l.desc });
+  }
+  return list;
 }
-const boxesText = (list) => list.map((b) => `${b.kg}kg箱×${b.count}`).join('・');
+const boxesText = (list) => list.map((b) => `${boxLabel(b.kg)}×${b.count}`).join('・');
+// 集計の欄用：箱の名前の途中で折り返さない
+const boxesHtml = (list) => list.map((b) => `<span class="nw">${boxLabel(b.kg)}×${b.count}</span>`).join(' ');
 
 // その受注で使う袋（精米・玄米の合計。手渡しでも使う）
 // 30kgはもともと袋に入っているので、袋の管理は 5kg と 10kg だけ
@@ -637,9 +650,9 @@ function renderPreparingRice(unnotifiedCount) {
   for (const o of orders) {
     const list = boxesOf(o);
     if (!list) { if (isHand(o)) handN++; continue; }
-    for (const b of list) boxCount.set(b.kg, (boxCount.get(b.kg) || 0) + b.count);
+    for (const b of list) boxCount.set(String(b.kg), (boxCount.get(String(b.kg)) || 0) + b.count);
   }
-  const boxes = [...boxCount].sort((a, b) => a[0] - b[0]).map(([kg, n]) => ({ kg, count: n }));
+  const boxes = BOX_KEYS.filter((k) => boxCount.get(k)).map((k) => ({ kg: k, count: boxCount.get(k) }));
   return `
     <button class="card rice-stock" data-action="filter" data-filter="unpacked">
       <div class="rs-head"><span>梱包するお米（未梱包 ${orders.length}件）</span><strong>合計 ${totalKg.toLocaleString('ja-JP')}kg</strong></div>
@@ -650,7 +663,7 @@ function renderPreparingRice(unnotifiedCount) {
           <span class="rs-detail">${r.detail || '—'}</span>
         </div>`).join('')}
       ${stockRows('袋', '枚', BAG_STOCK_SIZES.map((kg) => ({ kg, count: orders.reduce((t, o) => t + bagsBySize(o.items)[kg], 0) })).filter((x) => x.count), data.settings.bagStock, BAG_STOCK_SIZES, bagsText)}
-      ${stockRows('箱', '個', boxes, data.settings.boxStock, [5, 10, 20, 30], boxesText)}
+      ${stockRows('箱', '個', boxes, data.settings.boxStock, BOX_KEYS, boxesHtml)}
       ${handN ? `<div class="rs-note">手渡しの${handN}件は箱なしで数えています</div>` : ''}
       ${laterNote}
       ${unnotifiedCount ? `<div class="rs-note">総額未連絡の${unnotifiedCount}件は含みません</div>` : ''}
@@ -684,7 +697,7 @@ function orderCard(o) {
       <div class="row2">${[c.prefecture, `受注 ${fmtDate(o.orderDate)}`, shipNote].filter(Boolean).map(esc).join('　')}</div>
       <div class="row3">${esc(itemsSummary(o.items))}</div>
       ${isPackLater(o) ? `<div class="row-later">⏳ 発送予定が先のため、${esc(fmtDate(packFrom(o)))}から梱包の数に入ります</div>` : ''}
-      ${ss.key === 'unpacked' && !isPackLater(o) && boxesOf(o) ? `<div class="row-box">📦 ${esc(boxesOf(o).map((b) => `${b.kg}kg箱×${b.count}（${b.desc}）`).join('・'))}</div>` : ''}
+      ${ss.key === 'unpacked' && !isPackLater(o) && boxesOf(o) ? `<div class="row-box">📦 ${esc(boxesOf(o).map((b) => `${boxLabel(b.kg)}×${b.count}（${b.desc}）`).join('・'))}</div>` : ''}
       <div class="badges"><span class="badge s-${ss.key}">${ss.label}</span><span class="badge s-${ps.key}">${ps.label}</span>${isHand(o) ? '<span class="badge s-hand">手渡し</span>' : !addressReady(c) ? '<span class="badge s-noaddr">住所未登録</span>' : ''}${!o.notifiedDate && ss.key === 'packed' ? '<span class="badge s-new">総額未連絡</span>' : ''}${receiptIssued(o) ? '<span class="badge s-receipt">🧾 領収書済</span>' : ''}</div>
     </button>
     ${step ? `<div class="card-actions"><button class="btn small step-btn step-${step.action}" data-action="quick-step" data-id="${o.id}">${step.label}</button></div>` : ''}
@@ -1529,10 +1542,10 @@ function renderSettings() {
 
     <section class="panel">
       <h2>手元にある箱</h2>
-      <p class="hint">買ってきたら数を足してください。梱包済みにすると、使った分が自動で減ります。</p>
-      ${[5, 10, 20, 30].map((kg) => `
+      <p class="hint">買ってきたら数を足してください。梱包済みにすると、使った分が自動で減ります。30kgの箱は、30kg袋1つ用と10kg×3袋用を分けて数えます。</p>
+      ${BOX_KEYS.map((kg) => `
         <div class="box-stock-row">
-          <span>${kg}kg箱</span>
+          <span>${boxLabel(kg)}</span>
           <div class="stepper">
             <button data-action="stock-step" data-kind="boxStock" data-kg="${kg}" data-delta="-1" aria-label="減らす">−</button>
             <input data-s="boxStock.${kg}" data-num value="${num(st.boxStock?.[kg])}" inputmode="numeric">
