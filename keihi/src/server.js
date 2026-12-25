@@ -135,8 +135,15 @@ function opAdd_(a, me) {
   locked_(() => put_(book_().getSheetByName(DATA).getLastRow() + 1, id, r));
   return Object.assign({ id: id }, r);
 }
-function opPatch_(a) {
-  return locked_(() => { const x = find_(String(a.id)), r = Object.assign(x.r, clean_(a.data || {})); put_(x.at, x.id, r); return show_(x.id, r); });
+function opPatch_(a, me, inner) {
+  return locked_(() => {
+    const x = find_(String(a.id)), d = clean_(a.data || {});
+    if (!inner && (x.r.payer === 'b' ? 'b' : 'a') !== me) {      // 相手が払った領収書：負担する人と払った人は変えられない
+      if (d.status === 'reading' && x.r.status === 'done') throw new Error('NOTYOURS');
+      delete d.payer;
+      if (d.items) d.items.forEach((i, n) => { i.who = ((x.r.items || [])[n] || {}).who || 'both'; });
+    }
+    const r = Object.assign(x.r, d); put_(x.at, x.id, r); return show_(x.id, r); });
 }
 function opDel_(a) {
   return locked_(() => {
@@ -156,8 +163,9 @@ function opPhoto_(a) {
 }
 
 /* ---- 読み取り：Google ドライブの文字認識 → 決まりにそって整理 ---- */
-function opRead_(a) {
+function opRead_(a, me) {
   const id = String(a.id), x = find_(id); let got;
+  if (x.r.status === 'done' && (x.r.payer === 'b' ? 'b' : 'a') !== me) throw new Error('NOTYOURS');
   try {
     const text = ocr_(DriveApp.getFileById(x.r.photo).getBlob());
     if (text.replace(/\s/g, '').length < 6) got = { status: 'error', err: '文字を読み取れませんでした。明るい所で撮り直すか、内容を入力してください。' };
@@ -167,7 +175,7 @@ function opRead_(a) {
     console.error(e);
     got = { status: 'error', err: /Drive is not defined|has not been used|disabled/.test(String(e)) ? 'Drive API が追加されていません。手順の「サービスを追加」を確認してください。' : '読み取れませんでした。時間をおいてもう一度読み取るか、内容を入力してください。' };
   }
-  return opPatch_({ id: id, data: got });
+  return opPatch_({ id: id, data: got }, me, true);
 }
 function ocr_(blob) {
   const f = Drive.Files.create({ name: '読み取り用（自動で消えます）', mimeType: 'application/vnd.google-apps.document' }, blob, { ocrLanguage: 'ja' });
