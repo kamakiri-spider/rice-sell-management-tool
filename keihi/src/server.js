@@ -167,7 +167,7 @@ const RULES = [
   ['種苗費', /苗(?!箱|土)|種もみ|種籾|種子|もみ種/],
   ['農薬・衛生費', /農薬|除草|殺虫|殺菌|粒剤|乳剤|水和剤|フロアブル|ジャンボ剤|ラウンドアップ|バスタ|消毒|忌避|展着/],
   ['肥料費', /肥料|化成|一発|尿素|硫安|石灰|堆肥|ケイカル|ようりん|熔リン|追肥|元肥|基肥|鶏糞|牛糞/],
-  ['動力光熱費', /軽油|ガソリン|レギュラー|ハイオク|灯油|混合油|給油|電気料|電気代|電力|水道|オイル(?!.*交換)/],
+  ['動力光熱費', /軽油|ガソリン|レギュラー|ハイオク|灯油|混合油|[24]サイクル|給油|電気料|電気代|電力|水道|オイル(?!.*交換)/],
   ['修繕費', /修理|修繕|交換|整備|点検|部品|工賃|ベルト|パッキン|タイヤ|プラグ|フィルター|車検/],
   ['作業用衣料費', /長靴|地下足袋|手袋|軍手|作業着|作業服|合羽|カッパ|雨衣|帽子|田植え?靴/],
   ['荷造運賃手数料', /米袋|送料|運賃|宅配|宅急便|飛脚|ゆうパック|ダンボール|段ボール|梱包|切手|手数料/],
@@ -178,22 +178,27 @@ const RULES = [
   ['雇人費', /日当|アルバイト|賃金|人夫/],
   ['利子割引料', /利息|利子/],
   ['減価償却費', /トラクター|コンバイン|田植機|乾燥機|籾摺機/],
-  ['諸材料費', /育苗|培土|床土|マルチ|ビニール|シート|ロープ|ひも|紐|ネット|支柱|針金|波板|あぜ|畦|塩ビ|杭|テープ|ハウス/],
-  ['農具費', /鎌|スコップ|シャベル|鍬|くわ|レーキ|刈払|草刈|噴霧|チップソー|工具|ドライバー|レンチ|ペンチ|ドリル|バケツ|一輪車|コンテナ|ホース|ポンプ/]
+  ['諸材料費', /ホース|マックスフロー|サクション|継手|バルブ|育苗|培土|床土|マルチ|ビニール|シート|ロープ|ひも|紐|ネット|支柱|針金|波板|あぜ|畦|塩ビ|杭|テープ|ハウス/],
+  ['農具費', /鎌|スコップ|シャベル|鍬|くわ|レーキ|刈払|草刈|噴霧|チップソー|工具|ドライバー|レンチ|ペンチ|ドリル|バケツ|一輪車|コンテナ|[ポボ]ンプ/]
 ];
 const FOOD = /弁当|おにぎり|パン(?!ク|チ|フ)|お茶|コーヒー|ビール|菓子|アイス|牛乳|惣菜|たばこ|ジュース|洗剤|シャンプー/;
 
 /* 文字の並びから、日付・支払先・合計・品目を取り出す */
 function parseReceipt_(text, past, now) {
   const check = [], L = String(text).normalize('NFKC').replace(/[−―‐]/g, '-').replace(/[\\￥]/g, '¥')
-    .replace(/(合|小|総|領|釣)[ \u3000]+(計|収|銭)/g, '$1$2').replace(/(\d)\s*,\s*(\d{3})(?!\d)/g, '$1,$2').replace(/[▲△]\s*(?=¥?\d)/g, '-')
-    .split(/[\r\n]+/).map(s => s.replace(/[ \t]+/g, ' ').trim()).filter(Boolean);
+    .replace(/(合|小|総|領|釣)[ \u3000]+(計|収|銭)/g, '$1$2').replace(/(\d)[ \t]*,[ \t]*(\d{3})(?!\d)/g, '$1,$2')
+    .replace(/(^|[ \t])[Y半羊][ \t]*(?=\d{1,3}(?:[ \t]*[,.][ \t]*\d{3}|[ \t]*$))/gm, '$1¥').replace(/(¥[ \t]*\d{1,3})[ \t]*\.[ \t]*(\d{3})(?!\d)/g, '$1,$2').replace(/[▲△]\s*(?=¥?\d)/g, '-')
+    .split(/[\r\n]+/).map(s => s.replace(/[ \t]+/g, ' ').trim()).map(s => s.replace(/^\d{6,}(?=\s|$)/, '').trim()).filter(Boolean);     // 行の頭の商品番号は使わない
 
+  // ¥付きの金額が並ぶレシートでは、¥もカンマもない数字（商品番号・型番・部門番号）を金額とみなさない
+  const yenDoc = L.filter(s => /¥\s*\d/.test(s)).length >= 2;
   // 金額：¥・カンマ・円が付くものは確か、数字だけのものは弱い手がかり
   const amounts = s => { const o = [], re = /(-?)\s*(¥?)\s*(-?)(\d{1,3}(?:,\d{3})+|\d+)(?![\d.]*%)\s*(円|点|個|本|枚|袋|kg|g|L|ml|cm|mm|m)?/gi; let m;
-    while ((m = re.exec(s))) { if (m[5] && m[5] !== '円') continue; const n = Number(m[4].replace(/,/g, '')) * (m[1] || m[3] ? -1 : 1); o.push({ n: n, strong: !!(m[2] || m[5] || m[4].indexOf(',') > 0), i: m.index }); } return o; };
+    while ((m = re.exec(s))) { if (m[5] && m[5] !== '円') continue; const st = !!(m[2] || m[5] || m[4].indexOf(',') > 0);
+      const at = m.index + m[0].search(/\S/), neg = m[1] || m[3];
+      if (!st && (yenDoc && !neg || m[4].length > 6 || /[^\s(:]/.test(s.charAt(at - 1)))) continue; const n = Number(m[4].replace(/,/g, '')) * (m[1] || m[3] ? -1 : 1); o.push({ n: n, strong: st, i: m.index }); } return o; };
   const last = s => { const a = amounts(s), st = a.filter(x => x.strong); return st.length ? st[st.length - 1].n : a.length ? a[a.length - 1].n : null; };
-  const only = s => /^-?\s*¥?\s*-?(\d{1,3}(,\d{3})+|\d{2,7})\s*(円|-)?\s*[※*軽内外込非A-Z]{0,2}$/.test(s);
+  const only = s => /^-?\s*¥?\s*-?(\d{1,3}(,\d{3})+|\d{2,6})\s*(円|-)?\s*[※*軽内外込非A-Z)]{0,2}$/.test(s) && amounts(s).length === 1;
   let cols = null;
   const label = (re, no) => { for (let i = 0; i < L.length; i++) { const m = L[i].match(re); if (!m || (no && no.test(L[i]))) continue;
       const t = L[i].slice(m.index + m[0].length), v = last(t); if (v !== null) return v;
@@ -235,40 +240,43 @@ function parseReceipt_(text, past, now) {
     if (v.length) { total = Math.max.apply(null, v); check.push('「合計」の文字が見つからず、一番大きい金額を入れました。'); } }
 
   /* 支払先 */
-  const noise = /電話|TEL|FAX|〒|登録番号|T\d{10,}|レジ|担当|責任|伝票|領収|レシート|請求書|納品|明細|但し?|様$|御中|ポイント|カード|クレジット|会員|承認|営業時間|ありがと|毎度|またの|^No|番号|\d:\d\d|消費税|内税|外税|税率|税額|対象|印紙|取引|端末|http|www/i;
+  const noise = /電話|TEL|FAX|〒|登録番号|T\d{10,}|レジ|担当|責任|伝票|領収|レシート|請求書|納品|明細|但し?|様$|御中|ポイント|カード|クレジット|会員|承認|営業時間|ありがと|毎度|またの|^No|^担|番号|\d:\d\d|消費税|内税|外税|税率|税額|対象|印紙|取引|端末|http|www/i;
   const shop = /株式会社|有限会社|\((株|有)\)|合同会社|農業協同組合|農協|^JA|土地改良区|商店|商会|センター|ホームセンター|コメリ|コーナン|ナフコ|カインズ|DCM|ダイキ|ワークマン|クボタ|ヤンマー|ヰセキ|イセキ|三菱マヒンドラ|エネオス|ENEOS|出光|コスモ|郵便局|石油|(支|本|営業)店$|^.{2,15}店$/i;
   const isAddr = s => /[都道府県].*[市郡区町村]|\d+番地|丁目|\d+-\d+-\d+/.test(s), isDate = s => /\d{1,4}[年.\/-]\d{1,2}[月.\/-]\d{1,2}/.test(s.replace(/\s/g, ''));
   const okS = s => !/様|御中|登録番号|ありがと|https?:|¥/.test(s) && !isAddr(s) && !isDate(s) && s.length <= 40;
-  let store = L.find(s => shop.test(s) && okS(s)) || L.slice(0, 5).find(s => okS(s) && !noise.test(s) && /[^\d\s\-*=.,#]{2}/.test(s) && !amounts(s).some(a => a.strong)) || '';
+  let store = L.slice(0, 15).find(s => /.{3,}店$/.test(s) && okS(s) && !noise.test(s)) || L.find(s => shop.test(s) && okS(s)) || L.slice(0, 5).find(s => okS(s) && !noise.test(s) && /[^\d\s\-*=.,#]{2}/.test(s) && !amounts(s).some(a => a.strong)) || '';
   store = store.replace(/\s*(TEL|電話).*$/i, '').trim();
   if (!store) check.push('支払先が読み取れませんでした。');
 
   /* 品目：合計より上にある「名前と金額」 */
   let end = L.findIndex(s => /小計|合計|お買上げ?計|ご?請求(金額|額)/.test(s)); if (end < 0) end = L.length;
+  const promo = /クーポン|ご利用|いただ|全品|お得|キャンペーン|セール|ください|下さい|ございま|お待ち|お越し|\d倍|ポイント/, dept = s => s.replace(/^\d{2,3}\s+(?=[^\d\s¥,.-])/, '');
   let its = [], names = [], run = [], unp = [], all = [];
   const settle = () => { if (!run.length) return; const k = Math.min(run.length, names.length), n = names.slice(names.length - k);
     n.forEach((x, i) => add(x, run[i])); unp = unp.concat(names.slice(0, names.length - k)); names = []; run = []; };
   const add = (n, v) => { if (/値引|割引|クーポン/.test(n) || v < 0) { if (its.length) its[its.length - 1].amount -= Math.abs(v); } else its.push({ name: n, amount: v }); };
   for (const s0 of L.slice(0, end)) {
-    const s = s0.replace(/(?:@|単価?)\s*¥?\s*[\d,.]+/g, '').trim(); if (!s) continue;     // 単価は品目の金額ではない
+    const s = dept(s0).replace(/(?:@|単価?)\s*¥?\s*[\d,.]+/g, '').trim(); if (!s) continue;     // 単価は品目の金額ではない
     if (only(s)) { run.push(last(s)); continue; }
     settle();
-    if (isDate(s) || isAddr(s) || /TEL|電話|レジ|〒|登録番号/i.test(s)) { names = []; unp = []; if (!its.length) all = []; continue; }   // ここまでは店の案内なので品目ではない
-    if (s === store || noise.test(s) || shop.test(s) && !/\d$/.test(s)) continue;
+    if (isDate(s) || isAddr(s) || /TEL|電話|レジ|〒|登録番号|^担|^\d+-\d+$|^\d+:\d\d/i.test(s)) { names = []; unp = []; if (!its.length) all = []; continue; }   // ここまでは店の案内なので品目ではない
+    if (s === store || noise.test(s) || promo.test(s) && !amounts(s).length || shop.test(s) && !/\d$/.test(s)) continue;
     const a = amounts(s), z = a[a.length - 1], tail = z && /^-?\s*¥?\s*-?[\d,]+\s*(円|-)?\s*[※*軽内外込非A-Z]{0,2}$/.test(s.slice(z.i).trim()), n = s.slice(0, z ? z.i : 0).replace(/^[\d\s*※#.-]{4,}/, '').replace(/[@¥]?\s*[\d,]+\s*(円|個|点|本|袋)?\s*[x×X*]\s*[\d,]*\s*(個|点|本|袋)?\s*$/, '').replace(/[\s¥×@:.-]+$/, '').trim();
     if (tail && (z.strong || Math.abs(z.n) >= 10)) {
       if (/[^\d\s\-*=.,#()×xX@個点単価]{2}|[一-龥]/.test(n.replace(/[個点単価]/g, ''))) { all.push(n); add(n, z.n); }
       else if (names.length) add(names.pop(), z.n);
       continue;
     }
-    if (/[^\d\s\-*=.,#()×xX@]{2}/.test(s)) { const n = s.replace(/^[\d*※]{4,}\s*/, ''); names.push(n); all.push(n); }
+    if (/[^\d\s\-*=.,#()×xX@]{2}/.test(s) || /^[鎌鍬鋤鉈鋸紐縄網杭苗土]$/.test(s)) { const n = s.replace(/^[\d*※]{4,}\s*/, ''); names.push(n); all.push(n); }
   }
   if (!its.length && !run.length && cols && names.length === cols.length) run = cols;
   settle(); unp = unp.concat(names); its = its.filter(i => i.amount !== 0);
 
   const for1 = L.map(s => s.match(/但し?[、,:\s]*(.{2,40}?)\s*(?:代)?\s*(?:として|と\s*し|上記)/)).find(Boolean);
   const add_ = l => l.reduce((s, i) => s + i.amount, 0), n0 = check.length, sub = label(/小計/); check.length = n0;
-  const fits = v => v === total || (sub !== null && v === sub), taxed = v => total !== null && total - v >= 0 && total - v <= v * 0.101 + 2;
+  const fits = v => v === total || (sub !== null && v === sub), strongs = L.reduce((o, s) => o.concat(amounts(s).filter(x => x.strong).map(x => x.n)), []),
+    taxed = v => { if (total === null) return false; const g = total - v; if (!g) return true; if (g < 0 || g > v * 0.101 + 2) return false;     // 税らしいという裏付けがあるときだけ
+      return v === sub || [1.1, 1.08].some(t => Math.abs(total - v * t) <= its.length + 1) || strongs.indexOf(g) >= 0; };
   if (total !== null && !taxed(add_(its))) {
     // 名前と金額が別々のかたまりで読まれたとき：足すと合計になる金額の並びを探して、名前と順に組み合わせる
     const runs = []; let cur = []; L.concat('').forEach(s => { if (only(s)) cur.push(last(s)); else { if (cur.length > 1) runs.push(cur); cur = []; } });
@@ -289,8 +297,12 @@ function parseReceipt_(text, past, now) {
   }
   if (for1 && (!its.length || gap < 0)) { its = [{ name: for1[1].trim(), amount: total || 0 }]; gap = 0; }
   if (gap || !its.length) {     // 合わなくても品目はまとめず、1つずつ並べる。足りない分は「残り」の行にする
-    unp = unp.slice(-15); its = its.concat(unp.map(n => ({ name: n, amount: 0 })));
-    if (its.length === 1 && !sum) its[0].amount = total || 0;
+    unp = unp.slice(-15); const one = unp.length === 1 && gap > 0 && its.length;     // 金額が読めなかった品目が1つだけなら、差額がその金額
+    its = its.concat(unp.map(n => ({ name: n, amount: one ? gap : 0 })));
+    its = its.map((x, i) => [all.indexOf(x.name), i, x]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
+    if (one) { check.push('「' + unp[0] + '」の金額が読めなかったため、合計との差額 ' + gap.toLocaleString('ja-JP') + '円を入れました。'); gap = 0; }
+    if (one) { /* 入れ終わり */ }
+    else if (its.length === 1 && !sum) its[0].amount = total || 0;
     else if (!its.length) { its = [{ name: '品目不明', amount: total || 0 }]; check.push('品目が読み取れませんでした。'); }
     else if (total !== null) { its.push({ name: '残り（まだ品目に分けていない分）', amount: total - sum, rest: true });
       check.push('金額が合わない品目があります。品目の金額を直すと「残り」が自動で減り、0になると消えます。'); }
