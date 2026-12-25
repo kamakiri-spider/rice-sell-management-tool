@@ -27,6 +27,9 @@ h1{font-size:17px;font-weight:700;margin:0}
 .yr button{font-size:24px;width:44px;padding:0}
 #sum{font-size:clamp(40px,12vw,56px);line-height:1.05;font-weight:900;font-variant-numeric:tabular-nums}
 #sub{font-size:14px;min-height:22px}
+#now{font-weight:700;font-size:18px;line-height:1.4;margin-top:4px}
+.ow{grid-column:1/-1;font-size:15px;font-weight:700;color:var(--act)}.ow:empty{display:none}.mt.ow{font-size:14px}
+.pays{background:var(--ho);color:var(--hoink);padding:12px 14px;border-radius:12px;font-weight:700;font-size:18px;line-height:1.4}.pays small{display:block;font-size:14px;font-weight:500}
 #months{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:3px;margin-top:10px}
 #months button{padding:0;border-radius:0;display:flex;flex-direction:column;justify-content:flex-end;height:112px;font-size:13px}
 #months i{display:block;background:var(--bar);border-radius:3px 3px 0 0}
@@ -90,7 +93,7 @@ dialog::backdrop{background:#0009}
 <header><div class="w">
   <div class="top"><h1>田んぼの諸経費帳</h1><claude-share></claude-share></div>
   <div class="yr"><button id="yp" aria-label="前の年">‹</button><b id="yl"></b><button id="yn" aria-label="次の年">›</button></div>
-  <div id="sum">¥0</div><div id="sub"></div>
+  <div id="sum">¥0</div><div id="sub"></div><div id="now"></div>
   <div id="months"></div>
 </div></header>
 <nav><div class="w" role="tablist"><button role="tab" id="t-list">領収書</button><button role="tab" id="t-sum">集計と精算</button></div></nav>
@@ -233,6 +236,10 @@ const monOf=r=>isDate(r.date)?+r.date.slice(5,7):0;
 const row=id=>({...snap[id],...fly[id],...pend[id],id});
 const rows=()=>Object.keys(snap).map(row);
 const half=i=>{const n=num(i.amount);return i.who==='a'?n:i.who==='b'?0:Math.round(n*conf.share/100)};  // 1つの品目のうち a の負担分
+// 立て替えの精算：プラスなら b が a に払う、マイナスなら a が b に払う
+const owe=(r,i)=>r.off||i.off?0:r.payer==='b'?-half(i):num(i.amount)-half(i);
+const oweAll=r=>items(r).reduce((s,i)=>s+owe(r,i),0);
+const oweText=d=>d?`${d>0?conf.b:conf.a}から${d>0?conf.a:conf.b}へ ${yen(Math.abs(d))}`:'';
 const whoName=w=>w==='a'?conf.a:w==='b'?conf.b:'共同';
 const api=(op,arg)=>window.backend?window.backend(op,arg):new Promise((ok,ng)=>{const g=window.google?.script?.run;if(!g)return ng(new Error('NOGAS'));
   g.withSuccessHandler(s=>ok(JSON.parse(s))).withFailureHandler(ng).api(KEY,op,arg||{})});
@@ -309,6 +316,7 @@ function draw(){
   const n=live.filter(r=>r.status!=='reading').length;
   const own={both:0,a:0,b:0};live.forEach(r=>items(r).forEach(i=>i.off||(own[i.who==='a'||i.who==='b'?i.who:'both']+=num(i.amount))));
   $('sub').textContent=ready?`1月〜12月　${n}件${own.a||own.b?`　共同${yen(own.both)}・${conf.a}だけ${yen(own.a)}・${conf.b}だけ${yen(own.b)}`:''}`:loadFail?'':'読み込んでいます…';
+  const yd=live.reduce((s,r)=>s+oweAll(r),0);$('now').textContent=yd?'精算　'+oweText(yd):live.length?'精算　支払いなし':'';
   const ms=Array(13).fill(0);live.forEach(r=>ms[monOf(r)]+=net(r));const mx=Math.max(1,...ms.slice(1));
   html($('months'),ms.slice(1).map((v,i)=>`<button data-m="${i+1}" aria-pressed="${month===i+1}" aria-label="${i+1}月 ${yen(v)}"><i style="height:${v>0?Math.max(3,Math.round(v/mx*80)):0}px"></i><span>${i+1}</span></button>`).join(''));
   for(const t of ['list','sum']){$('t-'+t).setAttribute('aria-selected',tab===t);$('v-'+t).hidden=tab!==t}
@@ -329,7 +337,7 @@ function drawList(ys,dup){
   for(const r of v){const m=monOf(r);
     if(m!==cur){cur=m;h+=`<div class="mh"><span>${m?m+'月':'日付がまだないもの'}</span><span>${yen(v.filter(x=>monOf(x)===m).reduce((s,x)=>s+net(x),0))}</span></div>`}
     const rd=r.status==='reading'&&!stale(r),its=items(r),cs=[...new Set(its.filter(i=>!i.off&&(!i.rest||num(i.amount))).map(i=>i.cat))],xo=its.filter(i=>i.off).length,ws=[...new Set(its.filter(i=>!i.off&&(!i.rest||num(i.amount))).map(i=>whoName(i.who)))];
-    h+=`<div class="row${r.off?' off':''}"><button class="open" data-o="${esc(r.id)}"><span class="day">${m?+r.date.slice(8):'–'}</span><span><span class="st">${rd?'読み取り中…':esc(r.store||'支払先なし')}</span><span class="mt">${r.off?'除外中　':w(r)?'<span class="tag">要確認</span>　':''}${xo&&!r.off?xo+'品を除外　':''}${rd?'終わるまで画面を開いておいてください':esc([cs[0]?cs[0]+(cs.length>1?` ほか${cs.length-1}`:''):'',name(r.payer)+'が支払い',ws.length>1?'負担は品目別':ws[0]&&ws[0]!=='共同'?ws[0]+'の負担':''].filter(Boolean).join('・'))}</span></span><span class="am">${rd?'':yen(r.off?gross(r):net(r))}</span></button><button class="ex" data-x="${esc(r.id)}">${r.off?'戻す':'除外'}</button></div>`}
+    h+=`<div class="row${r.off?' off':''}"><button class="open" data-o="${esc(r.id)}"><span class="day">${m?+r.date.slice(8):'–'}</span><span><span class="st">${rd?'読み取り中…':esc(r.store||'支払先なし')}</span><span class="mt">${r.off?'除外中　':w(r)?'<span class="tag">要確認</span>　':''}${xo&&!r.off?xo+'品を除外　':''}${rd?'終わるまで画面を開いておいてください':esc([cs[0]?cs[0]+(cs.length>1?` ほか${cs.length-1}`:''):'',name(r.payer)+'が支払い',ws.length>1?'負担は品目別':ws[0]&&ws[0]!=='共同'?ws[0]+'の負担':''].filter(Boolean).join('・'))}</span><span class="mt ow">${rd?'':esc(oweText(oweAll(r)))}</span></span><span class="am">${rd?'':yen(r.off?gross(r):net(r))}</span></button><button class="ex" data-x="${esc(r.id)}">${r.off?'戻す':'除外'}</button></div>`}
   html($('list'),h)}
 
 function drawSum(live,total){
@@ -337,7 +345,7 @@ function drawSum(live,total){
   for(const r of live){p[r.payer==='b'?'b':'a']+=net(r);for(const i of items(r))if(!i.off){const k=c[i.cat]=c[i.cat]||[0,0],h=half(i);k[0]+=num(i.amount);k[1]+=h;ba+=h}}
   const cs=Object.entries(c).filter(x=>x[1][0]).sort((a,b)=>b[1][0]-a[1][0]),mx=Math.max(1,...cs.map(x=>x[1][0]));
   const d=p.a-ba;
-  $('stats').innerHTML=`<h2 style="margin-top:8px">${year}年の精算</h2><div class="settle">${d===0?'精算はありません':d>0?`${esc(conf.b)}から${esc(conf.a)}へ ${yen(d)}`:`${esc(conf.a)}から${esc(conf.b)}へ ${yen(-d)}`}</div>
+  $('stats').innerHTML=`<h2 style="margin-top:8px">${year}年の精算</h2><div class="settle">${esc(oweText(d)||'精算はありません')}</div>
   <div class="pay"><div>${esc(conf.a)}が払った分<b>${yen(p.a)}</b></div><div>${esc(conf.b)}が払った分<b>${yen(p.b)}</b></div><div>${esc(conf.a)}の負担<b>${yen(ba)}</b></div><div>${esc(conf.b)}の負担<b>${yen(total-ba)}</b></div></div>
   <p class="hint">負担は、共同の分を割合で分けたものに、その人だけの負担の品目を足した額です。</p>
   <h2>科目別</h2><div class="bars">${cs.map(([k,v])=>`<button data-c="${esc(k)}"><span><span>${esc(k)}</span><b>${yen(v[0])}</b></span><i style="width:${Math.max(0,v[0]/mx*100)}%"></i><small>${esc(conf.a)} ${yen(v[1])}・${esc(conf.b)} ${yen(v[0]-v[1])}</small></button>`).join('')||'<p class="hint">まだ集計するものがありません。</p>'}</div>
@@ -354,7 +362,7 @@ function drawSheet(force){
   const r=row(openId),dup=dupMap(rows()),w=why(r,dup),rd=r.status==='reading'&&!stale(r);
   const tot=yen(r.off?gross(r):net(r));
   const sig=JSON.stringify([r,w,rd,conf]);if(!force&&sig===last)return;
-  if(!force&&d.contains(document.activeElement)&&/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)||!force&&Date.now()<hold){const t=$('s-tot');if(t)t.textContent=tot;
+  if(!force&&d.contains(document.activeElement)&&/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)||!force&&Date.now()<hold){const t=$('s-tot');if(t)t.textContent=tot;const o=$('s-owe');if(o)o.textContent=oweText(oweAll(r))||'支払いなし';items(r).forEach((i,n)=>{const e=$('o-'+n);if(e)e.textContent=oweText(owe(r,i))});
     clearTimeout(ht);ht=setTimeout(()=>openId&&drawSheet(false),500);return}
   last=sig;const y=d.scrollTop,z=d.querySelector('.ph.z');
   $('toast').parentNode===d&&document.body.append($('toast'));
@@ -365,9 +373,10 @@ function drawSheet(force){
   ${r.photo&&!rd&&(r.status==='error'||stale(r))?'<button class="big" data-a="reread">もう一度読み取る</button>':''}
   ${rd?'':`<div class="grid"><label class="f">日付<input type="date" id="s-date" data-k="date" value="${esc(r.date)}"></label><label class="f">払った人<select id="s-payer" data-k="payer">${opt([['a',conf.a],['b',conf.b]],r.payer)}</select></label></div>
   <label class="f">支払先<input id="s-store" data-k="store" value="${esc(r.store)}"></label>
-  <div><b>品目と負担</b>${items(r).length>1?`<div class="f" style="margin-top:8px">全部の品目をまとめて変える${seg('all',items(r).every(i=>(i.who||'both')===(items(r)[0].who||'both'))?items(r)[0].who||'both':'')}</div>`:''}${items(r).map((i,n)=>`<div class="it${i.off?' x':''}"${i.rest&&!num(i.amount)?' hidden':''}><input id="i-n${n}" data-i="${n}" data-k="name" aria-label="品目" placeholder="品目" value="${esc(i.name)}"><input id="i-a${n}" class="num" data-i="${n}" data-k="amount" aria-label="金額" value="${esc(num(i.amount).toLocaleString('ja-JP'))}"><select id="i-c${n}" data-i="${n}" data-k="cat" aria-label="科目">${opt(CATS.map(c=>[c,c]),i.cat)}</select><button data-a="item" data-n="${n}">${i.off?'戻す':'除外'}</button>${seg(n,i.who||'both')}</div>`).join('')}
+  <div><b>品目と負担</b>${items(r).length>1?`<div class="f" style="margin-top:8px">全部の品目をまとめて変える${seg('all',items(r).every(i=>(i.who||'both')===(items(r)[0].who||'both'))?items(r)[0].who||'both':'')}</div>`:''}${items(r).map((i,n)=>`<div class="it${i.off?' x':''}"${i.rest&&!num(i.amount)?' hidden':''}><input id="i-n${n}" data-i="${n}" data-k="name" aria-label="品目" placeholder="品目" value="${esc(i.name)}"><input id="i-a${n}" class="num" data-i="${n}" data-k="amount" aria-label="金額" value="${esc(num(i.amount).toLocaleString('ja-JP'))}"><select id="i-c${n}" data-i="${n}" data-k="cat" aria-label="科目">${opt(CATS.map(c=>[c,c]),i.cat)}</select><button data-a="item" data-n="${n}">${i.off?'戻す':'除外'}</button>${seg(n,i.who||'both')}<span class="ow" id="o-${n}">${esc(oweText(owe(r,i)))}</span></div>`).join('')}
   <button data-a="add" style="padding:0;font-weight:700;color:var(--act)">＋ 品目を足す</button></div>
   <div class="tot"><span>${r.off?'除外中の金額':'経費に入れる金額'}</span><b id="s-tot">${tot}</b></div>
+  <div class="pays"><small>この領収書の精算（${esc(name(r.payer))}が支払い済み）</small><span id="s-owe">${esc(oweText(oweAll(r))||'支払いなし')}</span></div>
   <label class="f">メモ<input id="s-memo" data-k="memo" value="${esc(r.memo)}"></label>`}
   ${r.photo&&r.status==='done'?`<button class="ln" data-a="redo">${redo?'もう一度押すと読み直します（直した内容は消えます）':'品目を読み取り直す'}</button>${window.backend?'':'<button class="ln" data-a="text">読み取った文字を見る</button>'}${texts[r.id]!=null?`<pre style="white-space:pre-wrap;font:14px/1.5 inherit;background:var(--soft);padding:12px;border-radius:10px;margin:0;user-select:text;-webkit-user-select:text">${esc(texts[r.id]||'まだ保存されていません。「品目を読み取り直す」を押すと見られます。')}</pre>`:''}`:''}
   <button class="ln" data-a="off">${r.off?'集計に戻す':'この領収書をまるごと除外'}</button>
