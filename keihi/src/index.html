@@ -20,7 +20,7 @@ input,select,textarea{width:100%;min-height:44px;padding:8px 10px;font-size:16px
 .w{max-width:760px;margin:0 auto;padding-inline:16px}
 header{background:var(--ho);color:var(--hoink);padding-block:10px 0}
 .top{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:44px}
-h1{font-size:17px;font-weight:700;margin:0}
+h1{font-size:18px;font-weight:700;margin:0;display:flex;align-items:center;gap:10px}h1 svg{width:38px;height:38px;border-radius:9px;flex:none}
 .yr{display:flex;align-items:center;margin-inline:-14px 0}
 .yr b{font-size:18px;font-weight:700}
 .yr button{font-size:24px;width:44px;padding:0}
@@ -93,7 +93,7 @@ dialog::backdrop{background:#0009}
 </head>
 <body>
 <header><div class="w">
-  <div class="top"><h1>田んぼの諸経費帳</h1></div>
+  <div class="top"><h1><!--ICON-->田んぼの諸経費帳</h1></div>
   <div class="yr"><button id="yp" aria-label="前の年">‹</button><b id="yl"></b><button id="yn" aria-label="次の年">›</button></div>
   <div id="sum">¥0</div><div id="sub"></div><div id="now"></div>
   <div id="months"></div>
