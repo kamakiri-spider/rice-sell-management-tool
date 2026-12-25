@@ -17,7 +17,7 @@ function setup() {
     const photos = folder.createFolder('領収書の写真');
     ss.getSheets()[0].setName('リンク');
     ss.insertSheet(DATA).getRange(1, 1, 1, 2).setValues([['id', '内容']]);
-    p.setProperties({ ss: ss.getId(), photos: photos.getId(), rev: '1', conf: JSON.stringify({ a: '持ち主', b: '相手', share: 50 }) });
+    p.setProperties({ ss: ss.getId(), photos: photos.getId(), rev: '1', conf: JSON.stringify({ a: '持ち主', b: '相手' }) });
   }
   if (!p.getProperty('ka')) renewLinks();
   Logger.log('準備ができました。スプレッドシートを開いてください： ' + SpreadsheetApp.openById(p.getProperty('ss')).getUrl());
@@ -153,7 +153,7 @@ function opDel_(a, me) {
   });
 }
 function opConf_(a) {
-  const c = { a: String(a.a || '').trim().slice(0, 20) || '持ち主', b: String(a.b || '').trim().slice(0, 20) || '相手', share: Math.min(100, Math.max(0, Math.round(Number(a.share)) || 0)) };
+  const c = { a: String(a.a || '').trim().slice(0, 20) || '持ち主', b: String(a.b || '').trim().slice(0, 20) || '相手' };
   return locked_(() => { PropertiesService.getScriptProperties().setProperty('conf', JSON.stringify(c)); return c; });
 }
 function opPhoto_(a) {
@@ -355,7 +355,7 @@ function opLedger_(a) {
   const txt = s => { s = String(s || ''); return /^[=+\-@']/.test(s) ? "'" + s : s; };
   allRows_().map(x => x.r).filter(r => !r.off && r.status !== 'reading' && String(r.date || '').slice(0, 4) === String(y)).sort((p, q) => p.date < q.date ? -1 : p.date > q.date ? 1 : 0)
     .forEach(r => (r.items || []).filter(i => !i.off && !(i.rest && !i.amount)).forEach(i => {
-      const n = Number(i.amount) || 0, pa = i.who === 'a' ? n : i.who === 'b' ? 0 : Math.round(n * c.share / 100);
+      const n = Number(i.amount) || 0, pa = i.who === 'a' ? n : i.who === 'b' ? 0 : Math.round(n / 2);
       rows.push([r.date, txt(r.store), i.cat, txt(i.name), n, txt(nm[r.payer]), txt(nm[i.who] || '共同'), pa, n - pa, txt(r.memo)]);
       owe += r.payer === 'b' ? -pa : n - pa;
       const k = cat[i.cat] = cat[i.cat] || [0, 0, 0]; k[0] += n; k[1] += pa; k[2] += n - pa;
@@ -498,9 +498,8 @@ function pageHtml_() {
     "    <p class=\"hint\">持ち主のGoogleスプレッドシート「田んぼの諸経費帳」に、明細・科目別・精算の表を作り直します。二人それぞれの負担額も入ります。除外したものと日付のないものは入りません。</p>",
     "    <h2>二人の設定</h2>",
     "    <div class=\"grid\"><label class=\"f\">持ち主の名前<input id=\"na\"></label><label class=\"f\">もう一人の名前<input id=\"nb\"></label></div>",
-    "    <label class=\"f\" style=\"margin-top:10px\"><span id=\"shl\"></span><input id=\"share\" inputmode=\"numeric\"></label>",
-    "    <p class=\"hint\">共同負担の分をどう分けるかです。50なら折半です。変えると、すべての年の精算額が計算し直されます。</p>",
-    "    <p class=\"hint\" style=\"margin-top:32px\">プログラムの版：2026年12月25日 第5版</p>",
+    "    <p class=\"hint\">共同負担の分は、いつも半分ずつです。</p>",
+    "    <p class=\"hint\" style=\"margin-top:32px\">プログラムの版：2026年12月25日 第6版</p>",
     "    <button class=\"ln\" id=\"who\" hidden></button>",
     "  </section>",
     "</main>",
@@ -520,7 +519,7 @@ function pageHtml_() {
     "const KEY=\"__KEY__\";let me=\"__ME__\";if(window.backend)me='a';   // me: このリンクの持ち主（a / b）",
     "let ready=false,loadFail='',rev='',mut=0,busyN=0;",
     "const photos={},texts={};let redo=false;",
-    "let whoDraw=()=>{};let pays=[],snap={},pend={},fly={},busy={},conf={a:'持ち主',b:'相手',share:50};",
+    "let whoDraw=()=>{};let pays=[],snap={},pend={},fly={},busy={},conf={a:'持ち主',b:'相手'};",
     "let year=new Date().getFullYear(),month=0,filter='all',tab='list',openId=null,sending=0,armed=false;",
     "const active=new Set();   // この端末で読み取り中の領収書",
     "",
@@ -531,7 +530,7 @@ function pageHtml_() {
     "const monOf=r=>isDate(r.date)?+r.date.slice(5,7):0;",
     "const row=id=>({...snap[id],...fly[id],...pend[id],id});",
     "const rows=()=>Object.keys(snap).map(row);",
-    "const half=i=>{const n=num(i.amount);return i.who==='a'?n:i.who==='b'?0:Math.round(n*conf.share/100)};  // 1つの品目のうち a の負担分",
+    "const half=i=>{const n=num(i.amount);return i.who==='a'?n:i.who==='b'?0:Math.round(n/2)};  // 1つの品目のうち a の負担分",
     "// 立て替えの精算：プラスなら b が a に払う、マイナスなら a が b に払う",
     "const owe=(r,i)=>r.off||i.off?0:r.payer==='b'?-half(i):num(i.amount)-half(i);",
     "const oweAll=r=>items(r).reduce((s,i)=>s+owe(r,i),0);",
@@ -652,12 +651,12 @@ function pageHtml_() {
     "  html($('settle'),`<h2 style=\"margin-top:8px\">${year}年の精算</h2><div class=\"settle\">${mine.length?`${left?'<small>残り</small>':''}${esc(oweText(left)||'すべて精算済みです')}<small>精算の総額　${esc(oweText(d)||'なし')}</small>`:esc(oweText(d)||'精算はありません')}</div>`);",
     "  html($('pays'),mine.length?`<h2>精算の記録</h2>${mine.map(x=>`<div class=\"pr\"><span>${esc(oweText(x.from==='a'?-num(x.amount):num(x.amount)))}<small>${esc(x.date.replace(/-0?/g,'/'))}・${esc(name(x.from))}が記録</small></span>${x.from===me?`<button data-pd=\"${esc(x.id)}\">取り消す</button>`:''}</div>`).join('')}`:'');",
     "  $('stats').innerHTML=`<h2>払った額と負担</h2><div class=\"pay\"><div>${esc(conf.a)}が払った分<b>${yen(p.a)}</b></div><div>${esc(conf.b)}が払った分<b>${yen(p.b)}</b></div><div>${esc(conf.a)}の負担<b>${yen(ba)}</b></div><div>${esc(conf.b)}の負担<b>${yen(total-ba)}</b></div></div>",
-    "  <p class=\"hint\">負担は、共同の分を割合で分けたものに、その人だけの負担の品目を足した額です。</p>",
+    "  <p class=\"hint\">負担は、共同の分の半分に、その人だけの負担の品目を足した額です。</p>",
     "  <h2>科目別</h2><div class=\"bars\">${cs.map(([k,v])=>`<button data-c=\"${esc(k)}\"><span><span>${esc(k)}</span><b>${yen(v[0])}</b></span><i style=\"width:${Math.max(0,v[0]/mx*100)}%\"></i><small>${esc(conf.a)} ${yen(v[1])}・${esc(conf.b)} ${yen(v[0]-v[1])}</small></button>`).join('')||'<p class=\"hint\">まだ集計するものがありません。</p>'}</div>",
     "  <p class=\"hint\">科目は農業所得の決算書でよく使う名前に合わせた、自動の仕分けです。「減価償却費」は買った金額をそのまま集計しているので、申告では耐用年数に分けた計算が別に必要です。</p>`;",
-    "  for(const [i,k] of [['na','a'],['nb','b'],['share','share']])if(document.activeElement!==$(i))$(i).value=conf[k];",
+    "  for(const [i,k] of [['na','a'],['nb','b']])if(document.activeElement!==$(i))$(i).value=conf[k];",
     "  whoDraw();",
-    "  $('shl').textContent=`共同負担のうち${conf.a}の割合（％）`}",
+    "}",
     "",
     "const opt=(l,v)=>l.map(([k,t])=>`<option value=\"${esc(k)}\"${k===v?' selected':''}>${esc(t)}</option>`).join('');",
     "const html=(el,h)=>{if(el._h!==h){el._h=h;el.innerHTML=h}};   // 変わったときだけ描き直す",
@@ -734,8 +733,8 @@ function pageHtml_() {
     "$('yp').onclick=()=>{year--;month=0;payShow(false);draw()};$('yn').onclick=()=>{year++;month=0;payShow(false);draw()};",
     "$('q').oninput=draw;",
     "let sq=Promise.resolve();",
-    "for(const [i,k] of [['na','a'],['nb','b'],['share','share']])$(i).onchange=()=>{if(!can())return draw();",
-    "  const v=k==='share'?Math.min(100,Math.max(0,num($(i).value))):$(i).value.trim().slice(0,20);if(v==='')return draw();conf={...conf,[k]:v};draw();",
+    "for(const [i,k] of [['na','a'],['nb','b']])$(i).onchange=()=>{if(!can())return draw();",
+    "  const v=$(i).value.trim().slice(0,20);if(v==='')return draw();conf={...conf,[k]:v};draw();",
     "  const c={...conf};sq=sq.then(()=>save('conf',c)).catch(()=>toast('設定を保存できませんでした。'))};",
     "/* 精算の記録 */",
     "const payShow=on=>{$('payform').hidden=!on;draw()};",

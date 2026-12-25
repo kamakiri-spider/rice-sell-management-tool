@@ -57,7 +57,7 @@ const ERR={not_granted:'Claudeの利用が許可されていないため、読�
 
 const ops={
   async list(){const d=await db(),[q,ps,c]=await Promise.all([d.collection('receipts').get(),d.collection('pays').get(),d.doc('meta/settings').get()]),v=c.exists?c.data():{};
-    return {rev:'',conf:{a:String(v.a||'持ち主'),b:String(v.b||'相手'),share:Number.isFinite(v.share)?v.share:50},rows:q.docs.map(x=>({...x.data(),id:x.id})),pays:ps.docs.map(x=>({...x.data(),id:x.id}))}},
+    return {rev:'',conf:{a:String(v.a||'持ち主'),b:String(v.b||'相手')},rows:q.docs.map(x=>({...x.data(),id:x.id})),pays:ps.docs.map(x=>({...x.data(),id:x.id}))}},
   async payAdd(p){const id=crypto.randomUUID(),v={year:p.year,date:p.date,from:p.from==='a'?'a':'b',amount:p.amount,created:Date.now()};await (await db()).doc('pays/'+id).set(v);return {...v,id}},
   // 本人確認の代わりは画面の切り替え（お試し用）。Google 版ではリンクの鍵で決まる
   async payDel({id}){await (await db()).doc('pays/'+id).delete();return {}},
@@ -70,7 +70,7 @@ const ops={
     return {...(await d.get()).data(),id}},
   async del({id}){const all=(await ops.list()).rows,r=all.find(x=>x.id===id);await (await ref(id)).delete();
     if(r?.photo&&!all.some(x=>x.id!==id&&x.photo===r.photo))(await cap('assets'))?.delete(r.photo).catch(()=>{});return {}},
-  async conf(c){await (await db()).doc('meta/settings').set({a:c.a,b:c.b,share:c.share});return c},
+  async conf(c){await (await db()).doc('meta/settings').set({a:c.a,b:c.b});return c},
   async photo({id}){const r=(await (await ref(id)).get()).data();return r?.photo?{url:'/_blob/'+encodeURIComponent(r.photo)}:{}},
   async read({id}){let data,extra=[],r;
     try{const all=(await ops.list()).rows;r=all.find(x=>x.id===id);
@@ -85,7 +85,7 @@ const ops={
   async ledger({year}){const {rows,conf}=await ops.list(),nm={a:conf.a,b:conf.b,both:'共同'};
     const cell=v=>{let s=String(v??'');if(typeof v==='string'&&/^[=+\-@\t]/.test(s))s="'"+s;return '"'+s.replace(/"/g,'""')+'"'};
     const L=rows.filter(r=>!r.off&&r.status!=='reading'&&String(r.date||'').startsWith(year+'-')).sort((a,b)=>a.date.localeCompare(b.date)).flatMap(r=>(r.items||[]).filter(i=>!i.off&&!(i.rest&&!num(i.amount))).map(i=>{
-      const n=num(i.amount),a=i.who==='a'?n:i.who==='b'?0:Math.round(n*conf.share/100);return [r.date,r.store||'',i.cat,i.name,n,nm[r.payer]||conf.a,nm[i.who]||'共同',a,n-a,r.memo||'']}));
+      const n=num(i.amount),a=i.who==='a'?n:i.who==='b'?0:Math.round(n/2);return [r.date,r.store||'',i.cat,i.name,n,nm[r.payer]||conf.a,nm[i.who]||'共同',a,n-a,r.memo||'']}));
     if(!L.length)return {n:0};
     const dl=await cap('downloads');if(!dl)throw new Error('NODL');
     await dl.save({filename:`諸経費_${year}.csv`,data:'\ufeff'+[['日付','支払先','科目','品目','金額（税込）','払った人','負担',conf.a+'の負担',conf.b+'の負担','メモ'],...L].map(l=>l.map(cell).join(',')).join('\r\n')});

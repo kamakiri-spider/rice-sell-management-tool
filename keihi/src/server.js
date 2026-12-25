@@ -17,7 +17,7 @@ function setup() {
     const photos = folder.createFolder('領収書の写真');
     ss.getSheets()[0].setName('リンク');
     ss.insertSheet(DATA).getRange(1, 1, 1, 2).setValues([['id', '内容']]);
-    p.setProperties({ ss: ss.getId(), photos: photos.getId(), rev: '1', conf: JSON.stringify({ a: '持ち主', b: '相手', share: 50 }) });
+    p.setProperties({ ss: ss.getId(), photos: photos.getId(), rev: '1', conf: JSON.stringify({ a: '持ち主', b: '相手' }) });
   }
   if (!p.getProperty('ka')) renewLinks();
   Logger.log('準備ができました。スプレッドシートを開いてください： ' + SpreadsheetApp.openById(p.getProperty('ss')).getUrl());
@@ -153,7 +153,7 @@ function opDel_(a, me) {
   });
 }
 function opConf_(a) {
-  const c = { a: String(a.a || '').trim().slice(0, 20) || '持ち主', b: String(a.b || '').trim().slice(0, 20) || '相手', share: Math.min(100, Math.max(0, Math.round(Number(a.share)) || 0)) };
+  const c = { a: String(a.a || '').trim().slice(0, 20) || '持ち主', b: String(a.b || '').trim().slice(0, 20) || '相手' };
   return locked_(() => { PropertiesService.getScriptProperties().setProperty('conf', JSON.stringify(c)); return c; });
 }
 function opPhoto_(a) {
@@ -355,7 +355,7 @@ function opLedger_(a) {
   const txt = s => { s = String(s || ''); return /^[=+\-@']/.test(s) ? "'" + s : s; };
   allRows_().map(x => x.r).filter(r => !r.off && r.status !== 'reading' && String(r.date || '').slice(0, 4) === String(y)).sort((p, q) => p.date < q.date ? -1 : p.date > q.date ? 1 : 0)
     .forEach(r => (r.items || []).filter(i => !i.off && !(i.rest && !i.amount)).forEach(i => {
-      const n = Number(i.amount) || 0, pa = i.who === 'a' ? n : i.who === 'b' ? 0 : Math.round(n * c.share / 100);
+      const n = Number(i.amount) || 0, pa = i.who === 'a' ? n : i.who === 'b' ? 0 : Math.round(n / 2);
       rows.push([r.date, txt(r.store), i.cat, txt(i.name), n, txt(nm[r.payer]), txt(nm[i.who] || '共同'), pa, n - pa, txt(r.memo)]);
       owe += r.payer === 'b' ? -pa : n - pa;
       const k = cat[i.cat] = cat[i.cat] || [0, 0, 0]; k[0] += n; k[1] += pa; k[2] += n - pa;
