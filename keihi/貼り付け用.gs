@@ -61,7 +61,7 @@ function whoIs_(k) {
 function api(k, op, arg) {
   const me = whoIs_(k);
   if (!me) throw new Error('NOAUTH');
-  const fn = { list: opList_, add: opAdd_, read: opRead_, patch: opPatch_, del: opDel_, conf: opConf_, photo: opPhoto_, ledger: opLedger_ };
+  const fn = { list: opList_, add: opAdd_, read: opRead_, patch: opPatch_, del: opDel_, conf: opConf_, photo: opPhoto_, ledger: opLedger_, text: opText_ };
   if (!Object.prototype.hasOwnProperty.call(fn, op)) throw new Error('NOOP');
   return JSON.stringify(fn[op](arg || {}, me));
 }
@@ -94,14 +94,19 @@ function clean_(d) {
   if ('readAt' in d) o.readAt = Number(d.readAt) || 0;
   if ('err' in d) o.err = str(d.err, 200);
   if (Array.isArray(d.check)) o.check = d.check.slice(0, 8).map(x => str(x, 200));
-  if (Array.isArray(d.items)) o.items = d.items.slice(0, 80).map(i => ({ name: str(i.name, 120), amount: Math.round(Number(i.amount)) || 0, cat: CATS.indexOf(i.cat) >= 0 ? i.cat : '雑費', off: !!i.off, who: i.who === 'a' || i.who === 'b' ? i.who : 'both' }));
+  if (Array.isArray(d.items)) o.items = d.items.slice(0, 80).map(i => ({ name: str(i.name, 120), amount: Math.round(Number(i.amount)) || 0, cat: CATS.indexOf(i.cat) >= 0 ? i.cat : '雑費', off: !!i.off, who: i.who === 'a' || i.who === 'b' ? i.who : 'both', ...(i.rest ? { rest: true } : {}) }));
+  if ('text' in d) o.text = str(d.text, 6000);
   return o;
 }
+
+/* 読み取った元の文字は長いので、ふだんは画面に送らない */
+const show_ = (id, r) => { const o = Object.assign({}, r, { id: id }); delete o.text; return o; };
+function opText_(a) { return { text: find_(String(a.id)).r.text || '' }; }
 
 function opList_(a) {
   const rev = prop_('rev');
   if (a.rev === rev) return { same: true };
-  return { rev: rev, conf: JSON.parse(prop_('conf')), rows: allRows_().map(x => Object.assign(x.r, { id: x.id })) };
+  return { rev: rev, conf: JSON.parse(prop_('conf')), rows: allRows_().map(x => show_(x.id, x.r)) };
 }
 function opAdd_(a, me) {
   const id = Utilities.getUuid(); let photo = '';
@@ -115,7 +120,7 @@ function opAdd_(a, me) {
   return Object.assign({ id: id }, r);
 }
 function opPatch_(a) {
-  return locked_(() => { const x = find_(String(a.id)), r = Object.assign(x.r, clean_(a.data || {})); put_(x.at, x.id, r); return Object.assign({ id: x.id }, r); });
+  return locked_(() => { const x = find_(String(a.id)), r = Object.assign(x.r, clean_(a.data || {})); put_(x.at, x.id, r); return show_(x.id, r); });
 }
 function opDel_(a) {
   return locked_(() => {
@@ -140,7 +145,8 @@ function opRead_(a) {
   try {
     const text = ocr_(DriveApp.getFileById(x.r.photo).getBlob());
     if (text.replace(/\s/g, '').length < 6) got = { status: 'error', err: '文字を読み取れませんでした。明るい所で撮り直すか、内容を入力してください。' };
-    else got = parseReceipt_(text, allRows_().filter(y => y.id !== id && !y.r.off).map(y => y.r), new Date());
+    else got = parseReceipt_(text, allRows_().filter(y => !y.r.off).map(y => y.r), new Date());
+    got.text = text;
   } catch (e) {
     console.error(e);
     got = { status: 'error', err: /Drive is not defined|has not been used|disabled/.test(String(e)) ? 'Drive API が追加されていません。手順の「サービスを追加」を確認してください。' : '読み取れませんでした。時間をおいてもう一度読み取るか、内容を入力してください。' };
@@ -221,6 +227,9 @@ function parseReceipt_(text, past, now) {
   if (paid !== null && change !== null && paid - change > 0) {
     if (total === null) total = paid - change; else if (total !== paid - change) check.push('合計と、お預り・お釣りの計算が合いません。金額を確認してください。');
   }
+  if (total === null) {        // 金額だけの列の中で、前の並びの和になっているものを合計とみなす
+    let len = 0; for (let i = 0; i < L.length; i++) for (let j = i, t = 0; j < L.length && only(L[j]); j++) { if (j - i > 1 && last(L[j]) === t && j - i > len) { total = t; len = j - i; } t += last(L[j]); }
+  }
   if (total === null) { const s = L.find(s => /^(?:領収(?:書|証)|金額|金)?\s*[:：]?\s*¥?\s*\d{1,3}(?:,\d{3})+\s*(?:円|-|也|※)/.test(s) || /^金\s*¥?\s*[\d,]+/.test(s)); if (s) total = last(s); }
   if (total === null) { const v = []; L.forEach(s => { if (!/預|釣|残高|限度|ポイント|TEL|電話/i.test(s)) amounts(s).forEach(x => x.strong && v.push(x.n)); });
     if (v.length) { total = Math.max.apply(null, v); check.push('「合計」の文字が見つからず、一番大きい金額を入れました。'); } }
@@ -236,36 +245,55 @@ function parseReceipt_(text, past, now) {
 
   /* 品目：合計より上にある「名前と金額」 */
   let end = L.findIndex(s => /小計|合計|お買上げ?計|ご?請求(金額|額)/.test(s)); if (end < 0) end = L.length;
-  let its = [], names = [], run = [];
-  const settle = () => { if (!run.length) return; const n = names.slice(-run.length); if (n.length === run.length) run.forEach((v, i) => add(n[i], v)); else bad = true; names = []; run = []; };
-  let bad = false;
-  const add = (n, v) => { if (/値引|割引|クーポン/.test(n) || v < 0) { if (its.length) its[its.length - 1].amount -= Math.abs(v); else bad = true; } else its.push({ name: n, amount: v }); };
-  for (const s of L.slice(0, end)) {
+  let its = [], names = [], run = [], unp = [], all = [];
+  const settle = () => { if (!run.length) return; const k = Math.min(run.length, names.length), n = names.slice(names.length - k);
+    n.forEach((x, i) => add(x, run[i])); unp = unp.concat(names.slice(0, names.length - k)); names = []; run = []; };
+  const add = (n, v) => { if (/値引|割引|クーポン/.test(n) || v < 0) { if (its.length) its[its.length - 1].amount -= Math.abs(v); } else its.push({ name: n, amount: v }); };
+  for (const s0 of L.slice(0, end)) {
+    const s = s0.replace(/(?:@|単価?)\s*¥?\s*[\d,.]+/g, '').trim(); if (!s) continue;     // 単価は品目の金額ではない
     if (only(s)) { run.push(last(s)); continue; }
     settle();
-    if (s === store || noise.test(s) || isAddr(s) || isDate(s) || shop.test(s) && !/\d$/.test(s)) continue;
+    if (isDate(s) || isAddr(s) || /TEL|電話|レジ|〒|登録番号/i.test(s)) { names = []; unp = []; if (!its.length) all = []; continue; }   // ここまでは店の案内なので品目ではない
+    if (s === store || noise.test(s) || shop.test(s) && !/\d$/.test(s)) continue;
     const a = amounts(s), z = a[a.length - 1], tail = z && /^-?\s*¥?\s*-?[\d,]+\s*(円|-)?\s*[※*軽内外込非A-Z]{0,2}$/.test(s.slice(z.i).trim()), n = s.slice(0, z ? z.i : 0).replace(/^[\d\s*※#.-]{4,}/, '').replace(/[@¥]?\s*[\d,]+\s*(円|個|点|本|袋)?\s*[x×X*]\s*[\d,]*\s*(個|点|本|袋)?\s*$/, '').replace(/[\s¥×@:.-]+$/, '').trim();
     if (tail && (z.strong || Math.abs(z.n) >= 10)) {
-      if (/[^\d\s\-*=.,#()×xX@個点単価]{2}/.test(n)) add(n, z.n);
+      if (/[^\d\s\-*=.,#()×xX@個点単価]{2}|[一-龥]/.test(n.replace(/[個点単価]/g, ''))) { all.push(n); add(n, z.n); }
       else if (names.length) add(names.pop(), z.n);
       continue;
     }
-    if (/[^\d\s\-*=.,#()×xX@]{2}/.test(s)) names.push(s.replace(/^[\d*※]{4,}\s*/, ''));
+    if (/[^\d\s\-*=.,#()×xX@]{2}/.test(s)) { const n = s.replace(/^[\d*※]{4,}\s*/, ''); names.push(n); all.push(n); }
   }
-  if (!its.length && !run.length && cols && names.length >= cols.length) { run = cols; names = names.slice(-cols.length); }
-  settle(); its = its.filter(i => i.amount !== 0);
+  if (!its.length && !run.length && cols && names.length === cols.length) run = cols;
+  settle(); unp = unp.concat(names); its = its.filter(i => i.amount !== 0);
 
   const for1 = L.map(s => s.match(/但し?[、,:\s]*(.{2,40}?)\s*(?:代)?\s*(?:として|と\s*し|上記)/)).find(Boolean);
-  const sum = its.reduce((s, i) => s + i.amount, 0); let gap = total === null ? 0 : total - sum;
+  const add_ = l => l.reduce((s, i) => s + i.amount, 0), n0 = check.length, sub = label(/小計/); check.length = n0;
+  const fits = v => v === total || (sub !== null && v === sub), taxed = v => total !== null && total - v >= 0 && total - v <= v * 0.101 + 2;
+  if (total !== null && !taxed(add_(its))) {
+    // 名前と金額が別々のかたまりで読まれたとき：足すと合計になる金額の並びを探して、名前と順に組み合わせる
+    const runs = []; let cur = []; L.concat('').forEach(s => { if (only(s)) cur.push(last(s)); else { if (cur.length > 1) runs.push(cur); cur = []; } });
+    let best = null; runs.forEach(v => { for (let i = 0; i < v.length; i++) for (let j = i + 2, t = v[i] + v[i + 1]; j <= v.length; t += v[j++] || 0) if (fits(t) && j - i <= all.length && (!best || j - i > best.length)) best = v.slice(i, j); });
+    if (best) { its = all.slice(-best.length).map((n, i) => ({ name: n, amount: best[i] })); if (all.length !== best.length) check.push('品目と金額の組み合わせを確認してください。'); }
+    else if (its.length > 2 && its.length <= 40) {          // 単価などを品目と取り違えたとき：外すと合計に合う行を外す
+      const t = add_(its), n = its.length; let drop = null;
+      for (let i = 0; i < n && !drop; i++) if (fits(t - its[i].amount)) drop = [i];
+      for (let i = 0; i < n && !drop; i++) for (let j = i + 1; j < n && !drop; j++) if (fits(t - its[i].amount - its[j].amount)) drop = [i, j];
+      if (drop) { check.push('合計に合わない行を外しました：' + drop.map(i => its[i].name).join('、')); its = its.filter((x, i) => drop.indexOf(i) < 0); }
+    }
+  }
+  const sum = add_(its); let gap = total === null ? 0 : total - sum;
   if (total === null && its.length) check.push('支払合計が読み取れませんでした。金額を確認してください。');
-  if (its.length && gap && !bad && gap > 0 && gap <= sum * 0.101 + 2) {     // 税抜で並んでいるレシート：税を各品目に割り振る
+  if (its.length && gap > 0 && taxed(sum)) {     // 税抜で並んでいるレシート：税を各品目に割り振る
     let left = gap; its.forEach(i => { const t = Math.floor(gap * i.amount / sum); i.amount += t; left -= t; });
     its.reduce((m, i) => i.amount > m.amount ? i : m).amount += left; gap = 0;
   }
-  if (!its.length || gap || (bad && total === null)) {
-    const nm = for1 ? for1[1].trim() : its.length ? its[0].name + (its.length > 1 ? ' ほか' + (its.length - 1) + '点' : '') : '';
-    if (!for1) check.push(its.length ? '品目ごとの金額が合計と合わないため、合計だけを1行で登録しました。負担を品目で分けるときは「品目を足す」で分けてください。' : '品目が読み取れませんでした。');
-    its = [{ name: nm || '品目不明', amount: total || 0 }];
+  if (for1 && (!its.length || gap < 0)) { its = [{ name: for1[1].trim(), amount: total || 0 }]; gap = 0; }
+  if (gap || !its.length) {     // 合わなくても品目はまとめず、1つずつ並べる。足りない分は「残り」の行にする
+    unp = unp.slice(-15); its = its.concat(unp.map(n => ({ name: n, amount: 0 })));
+    if (its.length === 1 && !sum) its[0].amount = total || 0;
+    else if (!its.length) { its = [{ name: '品目不明', amount: total || 0 }]; check.push('品目が読み取れませんでした。'); }
+    else if (total !== null) { its.push({ name: '残り（まだ品目に分けていない分）', amount: total - sum, rest: true });
+      check.push('金額が合わない品目があります。品目の金額を直すと「残り」が自動で減り、0になると消えます。'); }
   }
   if (total === null && !its[0].amount) check.push('金額が読み取れませんでした。');
 
@@ -276,10 +304,10 @@ function parseReceipt_(text, past, now) {
   its = its.map(i => {
     let hit = null; for (const r of past) { hit = (r.items || []).find(p => key(p.name) === key(i.name) && p.name !== '品目不明' && !p.off); if (hit) break; }
     if (!hit && FOOD.test(i.name)) food = true;
-    let cat = hit ? hit.cat : (RULES.find(r => r[1].test(i.name)) || (its.length === 1 ? RULES.find(r => r[1].test(L.slice(0, end).join(' '))) : null) || (/石油|エネオス|ENEOS|出光|コスモ/i.test(store) ? ['動力光熱費'] : ['雑費']))[0];
+    let cat = hit ? hit.cat : (RULES.find(r => r[1].test(i.name)) || (its.length === 1 || i.rest ? RULES.find(r => r[1].test(L.slice(0, end).join(' '))) : null) || (/石油|エネオス|ENEOS|出光|コスモ/i.test(store) ? ['動力光熱費'] : ['雑費']))[0];
     if (!hit && cat === '農具費' && i.amount >= 100000) cat = '減価償却費';
     if (!hit && cat === '減価償却費' && i.amount < 100000) cat = '農具費';
-    return { name: i.name, amount: i.amount, cat: cat, off: false, who: hit ? hit.who || 'both' : 'both' };
+    return { name: i.name, amount: i.amount, cat: cat, off: false, who: hit ? hit.who || 'both' : 'both', ...(i.rest ? { rest: true } : {}) };
   });
   if (food) check.push('農業用ではなさそうな品目があります。負担を変えるか、不要なら除外してください。');
   return { date: date, store: store, items: its, check: check, ok: false, status: 'done', err: '' };
@@ -291,7 +319,7 @@ function opLedger_(a) {
   const c = JSON.parse(prop_('conf')), nm = { a: c.a, b: c.b, both: '共同' }, rows = [], cat = {};
   const txt = s => { s = String(s || ''); return /^[=+\-@']/.test(s) ? "'" + s : s; };
   allRows_().map(x => x.r).filter(r => !r.off && r.status !== 'reading' && String(r.date || '').slice(0, 4) === String(y)).sort((p, q) => p.date < q.date ? -1 : p.date > q.date ? 1 : 0)
-    .forEach(r => (r.items || []).filter(i => !i.off).forEach(i => {
+    .forEach(r => (r.items || []).filter(i => !i.off && !(i.rest && !i.amount)).forEach(i => {
       const n = Number(i.amount) || 0, pa = i.who === 'a' ? n : i.who === 'b' ? 0 : Math.round(n * c.share / 100);
       rows.push([r.date, txt(r.store), i.cat, txt(i.name), n, txt(nm[r.payer]), txt(nm[i.who] || '共同'), pa, n - pa, txt(r.memo)]);
       const k = cat[i.cat] = cat[i.cat] || [0, 0, 0]; k[0] += n; k[1] += pa; k[2] += n - pa;
@@ -435,7 +463,7 @@ function pageHtml_() {
     "",
     "const KEY=\"__KEY__\",me=\"__ME__\";",
     "let ready=false,loadFail='',rev='',mut=0,busyN=0;",
-    "const photos={};",
+    "const photos={},texts={};let redo=false;",
     "let snap={},pend={},fly={},busy={},conf={a:'持ち主',b:'相手',share:50};",
     "let year=new Date().getFullYear(),month=0,filter='all',tab='list',openId=null,sending=0,armed=false;",
     "const active=new Set();   // この端末で読み取り中の領収書",
@@ -543,7 +571,7 @@ function pageHtml_() {
     "  let h='',cur=null;",
     "  for(const r of v){const m=monOf(r);",
     "    if(m!==cur){cur=m;h+=`<div class=\"mh\"><span>${m?m+'月':'日付がまだないもの'}</span><span>${yen(v.filter(x=>monOf(x)===m).reduce((s,x)=>s+net(x),0))}</span></div>`}",
-    "    const rd=r.status==='reading'&&!stale(r),its=items(r),cs=[...new Set(its.filter(i=>!i.off).map(i=>i.cat))],xo=its.filter(i=>i.off).length,ws=[...new Set(its.filter(i=>!i.off).map(i=>whoName(i.who)))];",
+    "    const rd=r.status==='reading'&&!stale(r),its=items(r),cs=[...new Set(its.filter(i=>!i.off&&(!i.rest||num(i.amount))).map(i=>i.cat))],xo=its.filter(i=>i.off).length,ws=[...new Set(its.filter(i=>!i.off&&(!i.rest||num(i.amount))).map(i=>whoName(i.who)))];",
     "    h+=`<div class=\"row${r.off?' off':''}\"><button class=\"open\" data-o=\"${esc(r.id)}\"><span class=\"day\">${m?+r.date.slice(8):'–'}</span><span><span class=\"st\">${rd?'読み取り中…':esc(r.store||'支払先なし')}</span><span class=\"mt\">${r.off?'除外中　':w(r)?'<span class=\"tag\">要確認</span>　':''}${xo&&!r.off?xo+'品を除外　':''}${rd?'終わるまで画面を開いておいてください':esc([cs[0]?cs[0]+(cs.length>1?` ほか${cs.length-1}`:''):'',name(r.payer)+'が支払い',ws.length>1?'負担は品目別':ws[0]&&ws[0]!=='共同'?ws[0]+'の負担':''].filter(Boolean).join('・'))}</span></span><span class=\"am\">${rd?'':yen(r.off?gross(r):net(r))}</span></button><button class=\"ex\" data-x=\"${esc(r.id)}\">${r.off?'戻す':'除外'}</button></div>`}",
     "  html($('list'),h)}",
     "",
@@ -580,20 +608,24 @@ function pageHtml_() {
     "  ${r.photo&&!rd&&(r.status==='error'||stale(r))?'<button class=\"big\" data-a=\"reread\">もう一度読み取る</button>':''}",
     "  ${rd?'':`<div class=\"grid\"><label class=\"f\">日付<input type=\"date\" id=\"s-date\" data-k=\"date\" value=\"${esc(r.date)}\"></label><label class=\"f\">払った人<select id=\"s-payer\" data-k=\"payer\">${opt([['a',conf.a],['b',conf.b]],r.payer)}</select></label></div>",
     "  <label class=\"f\">支払先<input id=\"s-store\" data-k=\"store\" value=\"${esc(r.store)}\"></label>",
-    "  <div><b>品目と負担</b>${items(r).length>1?`<div class=\"f\" style=\"margin-top:8px\">全部の品目をまとめて変える${seg('all',items(r).every(i=>(i.who||'both')===(items(r)[0].who||'both'))?items(r)[0].who||'both':'')}</div>`:''}${items(r).map((i,n)=>`<div class=\"it${i.off?' x':''}\"><input id=\"i-n${n}\" data-i=\"${n}\" data-k=\"name\" aria-label=\"品目\" placeholder=\"品目\" value=\"${esc(i.name)}\"><input id=\"i-a${n}\" class=\"num\" data-i=\"${n}\" data-k=\"amount\" aria-label=\"金額\" value=\"${esc(num(i.amount).toLocaleString('ja-JP'))}\"><select id=\"i-c${n}\" data-i=\"${n}\" data-k=\"cat\" aria-label=\"科目\">${opt(CATS.map(c=>[c,c]),i.cat)}</select><button data-a=\"item\" data-n=\"${n}\">${i.off?'戻す':'除外'}</button>${seg(n,i.who||'both')}</div>`).join('')}",
-    "  <button data-a=\"add\" style=\"padding:0;font-weight:700;color:var(--act)\">品目を足す</button></div>",
+    "  <div><b>品目と負担</b>${items(r).length>1?`<div class=\"f\" style=\"margin-top:8px\">全部の品目をまとめて変える${seg('all',items(r).every(i=>(i.who||'both')===(items(r)[0].who||'both'))?items(r)[0].who||'both':'')}</div>`:''}${items(r).map((i,n)=>`<div class=\"it${i.off?' x':''}\"${i.rest&&!num(i.amount)?' hidden':''}><input id=\"i-n${n}\" data-i=\"${n}\" data-k=\"name\" aria-label=\"品目\" placeholder=\"品目\" value=\"${esc(i.name)}\"><input id=\"i-a${n}\" class=\"num\" data-i=\"${n}\" data-k=\"amount\" aria-label=\"金額\" value=\"${esc(num(i.amount).toLocaleString('ja-JP'))}\"><select id=\"i-c${n}\" data-i=\"${n}\" data-k=\"cat\" aria-label=\"科目\">${opt(CATS.map(c=>[c,c]),i.cat)}</select><button data-a=\"item\" data-n=\"${n}\">${i.off?'戻す':'除外'}</button>${seg(n,i.who||'both')}</div>`).join('')}",
+    "  <button data-a=\"add\" style=\"padding:0;font-weight:700;color:var(--act)\">＋ 品目を足す</button></div>",
     "  <div class=\"tot\"><span>${r.off?'除外中の金額':'経費に入れる金額'}</span><b id=\"s-tot\">${tot}</b></div>",
     "  <label class=\"f\">メモ<input id=\"s-memo\" data-k=\"memo\" value=\"${esc(r.memo)}\"></label>`}",
+    "  ${r.photo&&r.status==='done'?`<button class=\"ln\" data-a=\"redo\">${redo?'もう一度押すと読み直します（直した内容は消えます）':'品目を読み取り直す'}</button><button class=\"ln\" data-a=\"text\">読み取った文字を見る</button>${texts[r.id]!=null?`<pre style=\"white-space:pre-wrap;font:14px/1.5 inherit;background:var(--soft);padding:12px;border-radius:10px;margin:0;user-select:text;-webkit-user-select:text\">${esc(texts[r.id]||'まだ保存されていません。「品目を読み取り直す」を押すと見られます。')}</pre>`:''}`:''}",
     "  <button class=\"ln\" data-a=\"off\">${r.off?'集計に戻す':'この領収書をまるごと除外'}</button>",
     "  ${rd?'':`<button class=\"del\" data-a=\"del\">${armed?'もう一度押すと完全に削除します（元に戻せません）':'完全に削除'}</button>`}</div>`;",
     "  d.scrollTop=y}",
-    "function show(id){openId=id;armed=false;last='';drawSheet(true);if(row(id).photo&&!photos[id])api('photo',{id}).then(p=>{if(p.b64){photos[id]='data:image/jpeg;base64,'+p.b64;last='';if(openId===id)drawSheet(false)}}).catch(()=>{});if(!$('dlg').open)$('dlg').showModal();$('dlg').scrollTop=0}",
+    "function show(id){openId=id;armed=redo=false;last='';drawSheet(true);if(row(id).photo&&!photos[id])api('photo',{id}).then(p=>{if(p.b64){photos[id]='data:image/jpeg;base64,'+p.b64;last='';if(openId===id)drawSheet(false)}}).catch(()=>{});if(!$('dlg').open)$('dlg').showModal();$('dlg').scrollTop=0}",
     "$('dlg').addEventListener('close',()=>{document.activeElement?.blur?.();document.body.append($('toast'));openId=null});",
     "$('dlg').addEventListener('pointerdown',()=>hold=Date.now()+1500,true);",
     "for(const t of ['pointerup','pointercancel'])$('dlg').addEventListener(t,()=>hold=Date.now()+400,true);",
     "$('dlg').addEventListener('focusout',()=>hold=Math.max(hold,Date.now()+400),true);",
     "$('dlg').addEventListener('change',e=>{const t=e.target,k=t.dataset.k;if(!k||!openId)return;",
-    "  if(t.dataset.i!=null){const its=items(row(openId)).map(x=>({...x})),i=its[+t.dataset.i];if(!i)return;i[k]=k==='amount'?num(t.value):t.value;if(k==='amount')t.value=i.amount.toLocaleString('ja-JP');edit({items:its})}",
+    "  if(t.dataset.i!=null){const its=items(row(openId)).map(x=>({...x})),i=its[+t.dataset.i];if(!i)return;const old=num(i.amount);i[k]=k==='amount'?num(t.value):t.value;",
+    "    if(k==='amount'){t.value=i.amount.toLocaleString('ja-JP');const x=its.findIndex(y=>y.rest);   // 「残り」から差し引いて、領収書の合計を保つ",
+    "      if(i.rest)delete i.rest;else if(x>=0){its[x].amount=num(its[x].amount)+old-i.amount;const f=$('i-a'+x);if(f){f.value=its[x].amount.toLocaleString('ja-JP');f.closest('.it').hidden=!its[x].amount}}}",
+    "    edit({items:its})}",
     "  else edit({[k]:t.value})});",
     "const edit=d=>{const r=row(openId);patch(openId,r.status==='error'||stale(r)?{...d,status:'done',err:''}:d)};",
     "$('dlg').addEventListener('click',async e=>{const d=$('dlg');if(e.target===d)return d.close();",
@@ -603,6 +635,8 @@ function pageHtml_() {
     "  if(a==='ok')patch(id,{ok:true,check:[]}),drawSheet(true);",
     "  if(a==='off')d.close(),setOff(id,!r.off);",
     "  if(a==='reread')read(id,true);",
+    "  if(a==='redo'){if(!redo){redo=true;return drawSheet(true)}redo=false;delete texts[id];read(id,true)}",
+    "  if(a==='text')api('text',{id}).then(x=>{texts[id]=x.text;if(openId===id)drawSheet(true)}).catch(()=>toast('読み込めませんでした。'));",
     "  if(a==='who')edit({items:items(r).map((x,i)=>b.dataset.n==='all'||i===+b.dataset.n?{...x,who:b.dataset.w}:x)}),drawSheet(true);",
     "  if(a==='add')edit({items:[...items(r),{name:'',amount:0,cat:items(r)[0]?.cat||'雑費',off:false,who:'both'}]}),drawSheet(true);",
     "  if(a==='item'){const n=+b.dataset.n,on=!items(r)[n]?.off,tg=v=>patch(id,{items:items(row(id)).map((x,i)=>i===n?{...x,off:v}:x)});tg(on);drawSheet(true);toast(on?'この品目を除外しました':'この品目を戻しました',()=>{tg(!on);openId&&drawSheet(true)})}",

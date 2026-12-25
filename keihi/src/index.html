@@ -125,7 +125,7 @@ const today=()=>{const d=new Date();return [d.getFullYear(),d.getMonth()+1,d.get
 
 const KEY="__KEY__",me="__ME__";
 let ready=false,loadFail='',rev='',mut=0,busyN=0;
-const photos={};
+const photos={},texts={};let redo=false;
 let snap={},pend={},fly={},busy={},conf={a:'持ち主',b:'相手',share:50};
 let year=new Date().getFullYear(),month=0,filter='all',tab='list',openId=null,sending=0,armed=false;
 const active=new Set();   // この端末で読み取り中の領収書
@@ -233,7 +233,7 @@ function drawList(ys,dup){
   let h='',cur=null;
   for(const r of v){const m=monOf(r);
     if(m!==cur){cur=m;h+=`<div class="mh"><span>${m?m+'月':'日付がまだないもの'}</span><span>${yen(v.filter(x=>monOf(x)===m).reduce((s,x)=>s+net(x),0))}</span></div>`}
-    const rd=r.status==='reading'&&!stale(r),its=items(r),cs=[...new Set(its.filter(i=>!i.off).map(i=>i.cat))],xo=its.filter(i=>i.off).length,ws=[...new Set(its.filter(i=>!i.off).map(i=>whoName(i.who)))];
+    const rd=r.status==='reading'&&!stale(r),its=items(r),cs=[...new Set(its.filter(i=>!i.off&&(!i.rest||num(i.amount))).map(i=>i.cat))],xo=its.filter(i=>i.off).length,ws=[...new Set(its.filter(i=>!i.off&&(!i.rest||num(i.amount))).map(i=>whoName(i.who)))];
     h+=`<div class="row${r.off?' off':''}"><button class="open" data-o="${esc(r.id)}"><span class="day">${m?+r.date.slice(8):'–'}</span><span><span class="st">${rd?'読み取り中…':esc(r.store||'支払先なし')}</span><span class="mt">${r.off?'除外中　':w(r)?'<span class="tag">要確認</span>　':''}${xo&&!r.off?xo+'品を除外　':''}${rd?'終わるまで画面を開いておいてください':esc([cs[0]?cs[0]+(cs.length>1?` ほか${cs.length-1}`:''):'',name(r.payer)+'が支払い',ws.length>1?'負担は品目別':ws[0]&&ws[0]!=='共同'?ws[0]+'の負担':''].filter(Boolean).join('・'))}</span></span><span class="am">${rd?'':yen(r.off?gross(r):net(r))}</span></button><button class="ex" data-x="${esc(r.id)}">${r.off?'戻す':'除外'}</button></div>`}
   html($('list'),h)}
 
@@ -270,20 +270,24 @@ function drawSheet(force){
   ${r.photo&&!rd&&(r.status==='error'||stale(r))?'<button class="big" data-a="reread">もう一度読み取る</button>':''}
   ${rd?'':`<div class="grid"><label class="f">日付<input type="date" id="s-date" data-k="date" value="${esc(r.date)}"></label><label class="f">払った人<select id="s-payer" data-k="payer">${opt([['a',conf.a],['b',conf.b]],r.payer)}</select></label></div>
   <label class="f">支払先<input id="s-store" data-k="store" value="${esc(r.store)}"></label>
-  <div><b>品目と負担</b>${items(r).length>1?`<div class="f" style="margin-top:8px">全部の品目をまとめて変える${seg('all',items(r).every(i=>(i.who||'both')===(items(r)[0].who||'both'))?items(r)[0].who||'both':'')}</div>`:''}${items(r).map((i,n)=>`<div class="it${i.off?' x':''}"><input id="i-n${n}" data-i="${n}" data-k="name" aria-label="品目" placeholder="品目" value="${esc(i.name)}"><input id="i-a${n}" class="num" data-i="${n}" data-k="amount" aria-label="金額" value="${esc(num(i.amount).toLocaleString('ja-JP'))}"><select id="i-c${n}" data-i="${n}" data-k="cat" aria-label="科目">${opt(CATS.map(c=>[c,c]),i.cat)}</select><button data-a="item" data-n="${n}">${i.off?'戻す':'除外'}</button>${seg(n,i.who||'both')}</div>`).join('')}
-  <button data-a="add" style="padding:0;font-weight:700;color:var(--act)">品目を足す</button></div>
+  <div><b>品目と負担</b>${items(r).length>1?`<div class="f" style="margin-top:8px">全部の品目をまとめて変える${seg('all',items(r).every(i=>(i.who||'both')===(items(r)[0].who||'both'))?items(r)[0].who||'both':'')}</div>`:''}${items(r).map((i,n)=>`<div class="it${i.off?' x':''}"${i.rest&&!num(i.amount)?' hidden':''}><input id="i-n${n}" data-i="${n}" data-k="name" aria-label="品目" placeholder="品目" value="${esc(i.name)}"><input id="i-a${n}" class="num" data-i="${n}" data-k="amount" aria-label="金額" value="${esc(num(i.amount).toLocaleString('ja-JP'))}"><select id="i-c${n}" data-i="${n}" data-k="cat" aria-label="科目">${opt(CATS.map(c=>[c,c]),i.cat)}</select><button data-a="item" data-n="${n}">${i.off?'戻す':'除外'}</button>${seg(n,i.who||'both')}</div>`).join('')}
+  <button data-a="add" style="padding:0;font-weight:700;color:var(--act)">＋ 品目を足す</button></div>
   <div class="tot"><span>${r.off?'除外中の金額':'経費に入れる金額'}</span><b id="s-tot">${tot}</b></div>
   <label class="f">メモ<input id="s-memo" data-k="memo" value="${esc(r.memo)}"></label>`}
+  ${r.photo&&r.status==='done'?`<button class="ln" data-a="redo">${redo?'もう一度押すと読み直します（直した内容は消えます）':'品目を読み取り直す'}</button><button class="ln" data-a="text">読み取った文字を見る</button>${texts[r.id]!=null?`<pre style="white-space:pre-wrap;font:14px/1.5 inherit;background:var(--soft);padding:12px;border-radius:10px;margin:0;user-select:text;-webkit-user-select:text">${esc(texts[r.id]||'まだ保存されていません。「品目を読み取り直す」を押すと見られます。')}</pre>`:''}`:''}
   <button class="ln" data-a="off">${r.off?'集計に戻す':'この領収書をまるごと除外'}</button>
   ${rd?'':`<button class="del" data-a="del">${armed?'もう一度押すと完全に削除します（元に戻せません）':'完全に削除'}</button>`}</div>`;
   d.scrollTop=y}
-function show(id){openId=id;armed=false;last='';drawSheet(true);if(row(id).photo&&!photos[id])api('photo',{id}).then(p=>{if(p.b64){photos[id]='data:image/jpeg;base64,'+p.b64;last='';if(openId===id)drawSheet(false)}}).catch(()=>{});if(!$('dlg').open)$('dlg').showModal();$('dlg').scrollTop=0}
+function show(id){openId=id;armed=redo=false;last='';drawSheet(true);if(row(id).photo&&!photos[id])api('photo',{id}).then(p=>{if(p.b64){photos[id]='data:image/jpeg;base64,'+p.b64;last='';if(openId===id)drawSheet(false)}}).catch(()=>{});if(!$('dlg').open)$('dlg').showModal();$('dlg').scrollTop=0}
 $('dlg').addEventListener('close',()=>{document.activeElement?.blur?.();document.body.append($('toast'));openId=null});
 $('dlg').addEventListener('pointerdown',()=>hold=Date.now()+1500,true);
 for(const t of ['pointerup','pointercancel'])$('dlg').addEventListener(t,()=>hold=Date.now()+400,true);
 $('dlg').addEventListener('focusout',()=>hold=Math.max(hold,Date.now()+400),true);
 $('dlg').addEventListener('change',e=>{const t=e.target,k=t.dataset.k;if(!k||!openId)return;
-  if(t.dataset.i!=null){const its=items(row(openId)).map(x=>({...x})),i=its[+t.dataset.i];if(!i)return;i[k]=k==='amount'?num(t.value):t.value;if(k==='amount')t.value=i.amount.toLocaleString('ja-JP');edit({items:its})}
+  if(t.dataset.i!=null){const its=items(row(openId)).map(x=>({...x})),i=its[+t.dataset.i];if(!i)return;const old=num(i.amount);i[k]=k==='amount'?num(t.value):t.value;
+    if(k==='amount'){t.value=i.amount.toLocaleString('ja-JP');const x=its.findIndex(y=>y.rest);   // 「残り」から差し引いて、領収書の合計を保つ
+      if(i.rest)delete i.rest;else if(x>=0){its[x].amount=num(its[x].amount)+old-i.amount;const f=$('i-a'+x);if(f){f.value=its[x].amount.toLocaleString('ja-JP');f.closest('.it').hidden=!its[x].amount}}}
+    edit({items:its})}
   else edit({[k]:t.value})});
 const edit=d=>{const r=row(openId);patch(openId,r.status==='error'||stale(r)?{...d,status:'done',err:''}:d)};
 $('dlg').addEventListener('click',async e=>{const d=$('dlg');if(e.target===d)return d.close();
@@ -293,6 +297,8 @@ $('dlg').addEventListener('click',async e=>{const d=$('dlg');if(e.target===d)ret
   if(a==='ok')patch(id,{ok:true,check:[]}),drawSheet(true);
   if(a==='off')d.close(),setOff(id,!r.off);
   if(a==='reread')read(id,true);
+  if(a==='redo'){if(!redo){redo=true;return drawSheet(true)}redo=false;delete texts[id];read(id,true)}
+  if(a==='text')api('text',{id}).then(x=>{texts[id]=x.text;if(openId===id)drawSheet(true)}).catch(()=>toast('読み込めませんでした。'));
   if(a==='who')edit({items:items(r).map((x,i)=>b.dataset.n==='all'||i===+b.dataset.n?{...x,who:b.dataset.w}:x)}),drawSheet(true);
   if(a==='add')edit({items:[...items(r),{name:'',amount:0,cat:items(r)[0]?.cat||'雑費',off:false,who:'both'}]}),drawSheet(true);
   if(a==='item'){const n=+b.dataset.n,on=!items(r)[n]?.off,tg=v=>patch(id,{items:items(row(id)).map((x,i)=>i===n?{...x,off:v}:x)});tg(on);drawSheet(true);toast(on?'この品目を除外しました':'この品目を戻しました',()=>{tg(!on);openId&&drawSheet(true)})}
