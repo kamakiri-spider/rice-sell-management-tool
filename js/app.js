@@ -5,7 +5,7 @@ import {
 import { Vault, eraseAll } from './vault.js';
 
 // アプリの版。更新のたびに sw.js の CACHE と一緒に上げます
-const APP_VERSION = '38';
+const APP_VERSION = '39';
 
 // ---------- ユーティリティ ----------
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -495,6 +495,10 @@ function renderReportBody() {
   const dKg = RICE_TYPES.map((t) => ({ name: t.name, kg: donations.reduce((a, o) => a + BAG_SIZES.reduce((x, sz) => x + sz * num(o.items?.[t.id]?.[sz]), 0), 0) }));
   const dShip = donations.reduce((a, o) => a + num(o.shippingFee), 0);
   const dValue = donations.reduce((a, o) => a + riceAmount(o.items, o.prices || data.settings.prices), 0);
+  const kgOf = (list, typeId) => list.reduce((a, o) => a + BAG_SIZES.reduce((x, sz) => x + sz * num(o.items?.[typeId]?.[sz]), 0), 0);
+  const shipped = data.orders.filter((o) => shipStatus(o).key === 'shipped' && o.shipDate >= from && o.shipDate <= to);
+  const shippedRows = [['販売', shipped.filter((o) => !isDonation(o))], ['寄付', shipped.filter(isDonation)], ['合計', shipped]]
+    .map(([name, list]) => ({ name, n: list.length, cells: RICE_TYPES.map((t) => kgOf(list, t.id)) }));
   const allPaid = data.orders.filter((o) => o.paidDate);
   const before = allPaid.filter((o) => o.paidDate < from).length, after = allPaid.filter((o) => o.paidDate > to).length;
   const notes = [
@@ -510,9 +514,20 @@ function renderReportBody() {
       <div class="tl"><span>送料</span><span>${yenJ(ship)}</span></div>
       <h2 class="sub-h">支払い方法別</h2>
       ${byPay.size ? [...byPay].map(([k, v]) => `<div class="tl"><span>${esc(k)}（${v.n}件）</span><span>${yenJ(v.amount)}</span></div>`).join('') : '<p class="muted">この期間の入金はありません</p>'}
-      <h2 class="sub-h">お米の量</h2>
+      <h2 class="sub-h">お米の量（入金済みの分）</h2>
       ${kg.map((k) => `<div class="tl"><span>${k.name}</span><span>${k.kg.toLocaleString('ja-JP')}kg</span></div>`).join('')}
       ${unpaid.length ? `<p class="hint">参考：入金待ちが ${unpaid.length}件・${yenJ(unpaid.reduce((a, o) => a + orderTotal(o), 0))} あります（集計には含みません）。</p>` : ''}
+    </section>
+
+    <h2 class="section-title">出荷したお米（発送・お渡し済み）</h2>
+    <section class="panel">
+      <table class="kg-table">
+        <thead><tr><th></th>${RICE_TYPES.map((t) => `<th>${t.name}</th>`).join('')}<th>合計</th></tr></thead>
+        <tbody>
+          ${shippedRows.map((r) => `<tr class="${r.name === '合計' ? 'kg-total' : ''}"><th>${r.name}<small>${r.n}件</small></th>${r.cells.map((kg) => `<td>${kg.toLocaleString('ja-JP')}kg</td>`).join('')}<td class="kg-sum">${r.cells.reduce((a, b) => a + b, 0).toLocaleString('ja-JP')}kg</td></tr>`).join('')}
+        </tbody>
+      </table>
+      <p class="hint">発送日・お渡し日が期間内で、もう過ぎた受注の重さです（販売は入金の有無にかかわらず数えます）。</p>
     </section>
 
     ${paid.length ? `<h2 class="section-title">入金の明細</h2>

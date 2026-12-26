@@ -394,3 +394,12 @@ input[type=range] { padding: 0; accent-color: var(--primary); }
 
 .box-stock-row > span { font-size: 15px; }
 .nw { white-space: nowrap; display: inline-block; margin-right: .4em; }
+
+/* 出荷したお米の表 */
+.kg-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.kg-table th, .kg-table td { padding: 7px 4px; text-align: right; border-bottom: 1px solid var(--line); }
+.kg-table thead th { font-size: 13px; color: var(--muted); font-weight: 600; }
+.kg-table tbody th { text-align: left; white-space: nowrap; }
+.kg-table tbody th small { display: block; font-size: 11px; font-weight: 400; color: var(--muted); }
+.kg-table .kg-sum { font-weight: 700; }
+.kg-table tr.kg-total th, .kg-table tr.kg-total td { border-bottom: 0; border-top: 2px solid var(--text); font-weight: 800; font-size: 17px; }
